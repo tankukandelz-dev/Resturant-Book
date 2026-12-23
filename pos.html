@@ -14,7 +14,7 @@ input,select,button,textarea{font:inherit;font-size:16px;color:inherit}input,sel
 button{min-height:46px;border:1px solid var(--line);border-radius:8px;background:none;padding:6px 14px;font-weight:600;cursor:pointer}button.main{background:var(--btn);color:var(--btnink);border-color:var(--btn)}button:disabled{opacity:.45}button.big{min-height:60px;font-size:20px}
 :focus-visible{outline:3px solid var(--red);outline-offset:2px}label{display:block;font-size:14px;color:var(--soft)}label>*{color:var(--ink);margin-top:2px}
 .soft{color:var(--soft);font-size:14px}.red{color:var(--red);font-weight:600}.n{font-variant-numeric:tabular-nums}
-.in{padding-inline:max(14px,2vw)}header{background:var(--top);color:#2a1220;padding-top:12px}.hd{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}.hd label{color:#2a1220;width:170px;margin-left:auto}.hd select{background:#fff;color:#2a1220}.hd button{border-color:#2a1220}
+.in{padding-inline:max(14px,2vw)}header{background:var(--top);color:#2a1220;padding-top:12px}.hd{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}.hd label{color:#2a1220;width:170px;margin-left:auto}.hd select{background:#fff;color:#2a1220}.hd button{border-color:#2a1220}#book{color:#2a1220;font-weight:600;padding:10px 4px}
 #st{font-size:14px;font-weight:600;flex-basis:100%;min-height:21px}nav{display:flex;gap:2px;overflow-x:auto}nav button{border:0;border-radius:8px 8px 0 0;color:#2a1220;flex:1 0 auto}nav [aria-current=page]{background:var(--bg);color:var(--ink)}
 main{padding-block:16px 40px}.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}.bar>div{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .tb{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}.tb button{min-height:92px;text-align:left;display:grid;align-content:space-between;line-height:1.2;overflow-wrap:anywhere}.tb b{font-size:22px}.tb .on{background:var(--top);color:#2a1220;border-color:var(--top)}.tb .on .soft{color:#2a1220}
@@ -29,7 +29,7 @@ dialog{border:0;border-radius:12px;background:var(--bg);color:var(--ink);width:m
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 <div id="login" hidden><form id="lf"><h1>Restaurant POS</h1><label>Email<input id="l-email" type="email" autocomplete="username" required></label><label>Password<input id="l-pass" type="password" autocomplete="current-password" required></label><button id="l-go">Log in</button><p id="l-msg" role="alert"></p></form></div>
-<header><div class="in"><div class="hd"><h1 id="ttl">Restaurant POS</h1><label id="sw" hidden>Store<select id="store"></select></label><button id="out" hidden>Log out</button><span id="st" role="status">Loading…</span></div><nav id="nav" aria-label="Sections"></nav></div></header>
+<header><div class="in"><div class="hd"><h1 id="ttl">Restaurant POS</h1><label id="sw" hidden>Store<select id="store"></select></label><a id="book" href="index.html" hidden>Daily book</a><button id="out" hidden>Log out</button><span id="st" role="status">Loading…</span></div><nav id="nav" aria-label="Sections"></nav></div></header>
 <main class="in" id="m"></main><dialog id="d"></dialog><div id="print"></div>
 <script src="config.js"></script><script src="supabase.js"></script>
 <script>
@@ -171,12 +171,14 @@ document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target
   document.activeElement?.blur();if(await go(async()=>{await ok(sb.from('pos_settings').upsert(v));await menu()},'Settings saved'))draw()}
  if(f=='af'){const m=$('a-e').value,s=$('a-s').value;document.activeElement?.blur();if(await go(()=>rpc('pos_allow',{p_email:m,p_store:s}),'Login allowed'))show('setup')}});
 
-/* login: kept apart from the daily book's login, so both can be used on one iPad */
+/* login: shared with the daily book, so one login opens both */
 async function enter(){$('login').hidden=true;$('out').hidden=false;for(;;){try{me=await rpc('pos_me');break}catch(e){say(why(e),1);await new Promise(r=>setTimeout(r,5000))}}
  if(!me.stores.length){$('m').innerHTML='<h2>No store yet</h2><p>Please ask the owner to allow this login in the POS, under Settings.</p>';say('');me=null;return}
- let s='';try{s=localStorage.getItem('pos-store')}catch{}store=me.stores.some(x=>x.id==s)?s:me.stores[0].id;$('store').innerHTML=me.stores.map(x=>`<option value="${esc(x.id)}"${x.id==store?' selected':''}>${esc(x.name)}</option>`).join('');$('sw').hidden=me.stores.length<2;say('Ready');pickStore(store)}
+ let s='';try{s=localStorage.getItem('pos-store')}catch{}store=me.stores.some(x=>x.id==s)?s:me.stores[0].id;$('store').innerHTML=me.stores.map(x=>`<option value="${esc(x.id)}"${x.id==store?' selected':''}>${esc(x.name)}</option>`).join('');$('sw').hidden=me.stores.length<2;$('book').hidden=!(me.owner||me.stores.some(x=>x.boss));say('Ready');pickStore(store)}
 (async()=>{if(!/^https?:/.test(cfg.url||'')||/^sb_secret_/.test(cfg.key||'')){$('login').hidden=false;$('l-msg').textContent='config.js is not set up correctly.';return}
- sb=supabase.createClient(cfg.url.replace(/\/+$/,''),cfg.key,{auth:{storageKey:'pos-login'}});sb.auth.onAuthStateChange(ev=>{if(ev=='SIGNED_OUT'&&!$('out').hidden)setTimeout(()=>location.reload())});
+ sb=supabase.createClient(cfg.url.replace(/\/+$/,''),cfg.key);try{localStorage.removeItem('pos-login')}catch{}
+ let who=null;sb.auth.onAuthStateChange((ev,s)=>{const id=s?.user.id||null;if(ev=='SIGNED_OUT'&&!$('out').hidden||who&&id&&id!=who)setTimeout(()=>location.reload());who=id||who});
+ $('book').onclick=e=>{if(Object.values(carts).some(c=>c.length)&&!confirm('Some dishes are not sent to the kitchen yet. Leave and lose them?'))e.preventDefault()};
  $('out').onclick=()=>sb.auth.signOut({scope:'local'});$('lf').onsubmit=async e=>{e.preventDefault();$('l-go').disabled=true;$('l-msg').textContent='Checking…';let r;try{r=await sb.auth.signInWithPassword({email:$('l-email').value.trim(),password:$('l-pass').value})}catch{r={error:{}}}$('l-go').disabled=false;
   if(r.error){$('l-msg').textContent=r.error.status==400?'The email or password is not right.':'Could not connect. Try again.';return}$('l-pass').value='';$('l-msg').textContent='';enter()};
  const{data}=await sb.auth.getSession();if(data.session)enter();else{$('login').hidden=false;$('l-email').focus()}})();

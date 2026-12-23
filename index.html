@@ -64,7 +64,9 @@ window.claude={use:async n=>{await signed;return{db,user,downloads}[n]||null},ho
 window.BOOK={async restore(files){const rows=[];for(const c of ['staff','items','days','pay','setup'])for(const id in files[c]||{})rows.push({path:c+'/'+id,data:files[c][id]});if(!rows.length)throw Error('empty');for(let i=0;i<rows.length;i+=200){const{error}=await sb.from('docs').upsert(rows.slice(i,i+200));if(error)throw error}await(running||0);await sync();return rows.length}};
 
 /* login */
-async function go(s){me=s.user;$('login').hidden=true;$('acct').hidden=false;enter();for(;;){await sync();if(loaded)break;await wait(4000)}setInterval(()=>{if(!document.hidden)sync()},20000)}
+/* one login for both pages: a register login only has the POS, so it goes straight there */
+async function posOnly(){try{const r=await Promise.race([sb.rpc('pos_me'),wait(6000)]),p=r?.data;return !!p&&!p.owner&&p.stores?.length>0&&!p.stores.some(x=>x.boss)}catch{return false}}
+async function go(s){if(await posOnly()){location.replace('pos.html');return}me=s.user;$('login').hidden=true;$('acct').hidden=false;enter();for(;;){await sync();if(loaded)break;await wait(4000)}setInterval(()=>{if(!document.hidden)sync()},20000)}
 document.addEventListener('DOMContentLoaded',async()=>{
  const show=()=>{$('login').hidden=false;$('l-email').focus()};
  if(!/^https?:\/\//.test(cfg.url||'')||/PASTE/.test(cfg.key||'PASTE')){$('login').hidden=false;$('l-go').disabled=true;msg('Not set up yet: open config.js and paste your Supabase project URL and publishable key.');return}
@@ -73,7 +75,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
  sb.auth.onAuthStateChange((ev,s)=>{if(me&&(ev=='SIGNED_OUT'||(s&&s.user.id!=me.id)))setTimeout(()=>location.reload())});
  const{data}=await sb.auth.getSession();if(data.session)go(data.session);else show();
  $('lf').addEventListener('submit',async e=>{e.preventDefault();$('l-go').disabled=true;msg('Checking…');let r;try{r=await sb.auth.signInWithPassword({email:$('l-email').value.trim(),password:$('l-pass').value})}catch{r={error:{}}}
-  $('l-go').disabled=false;if(r.error){msg(r.error.code=='invalid_credentials'||r.error.status==400?'The email or password is not right.':r.error.status==429?'Too many tries. Wait a few minutes.':'Could not connect. Check your internet and try again.');return}$('l-pass').value='';msg('');go(r.data.session)});
+  $('l-go').disabled=false;if(r.error){msg(r.error.code=='invalid_credentials'||r.error.status==400?'The email or password is not right.':r.error.status==429?'Too many tries. Wait a few minutes.':'Could not connect. Check your internet and try again.');return}$('l-pass').value='';msg('Opening…');go(r.data.session)});
  $('acct').onclick=()=>{$('a-who').textContent=me.email;$('a-msg').textContent='';$('a-pass').value='';$('adlg').showModal()};
  $('a-x').onclick=()=>$('adlg').close();$('a-out').onclick=async()=>{keep();await sb.auth.signOut({scope:'local'});location.reload()};
  $('af').addEventListener('submit',async e=>{e.preventDefault();const p=$('a-pass').value;if(p.length<10){$('a-msg').textContent='Use at least 10 letters or numbers.';return}const{error}=await sb.auth.updateUser({password:p});$('a-msg').textContent=error?'Not changed. '+(error.message||'Try again.'):'Password changed.';if(!error)$('a-pass').value=''});
