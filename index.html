@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src https://*.supabase.co; base-uri 'none'; form-action 'none'">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Daily book"><link rel="apple-touch-icon" href="icon.png"><link rel="icon" href="icon.png">
+<title>Restaurant daily book</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1f1019);--ink:light-dark(#2a1220,#f8eee8);--soft:light-dark(#6d5563,#c9b2be);--line:light-dark(#dccfd6,#4b3140);--field:light-dark(#f7f2f5,#2e1a26);--top:light-dark(#f6b81a,#e0a40f);--red:light-dark(#c42a1a,#ff8a75);--btn:light-dark(#2a1220,#f8eee8);--btnink:light-dark(#fff,#2a1220)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Mukta,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h2{font-size:24px;font-weight:800;line-height:1.2}
+.in{max-width:1100px;margin:auto;padding-inline:max(16px,3vw)}
+input,select,button,textarea{font:inherit;font-size:16px;color:inherit}
+input,select,textarea{width:100%;min-height:44px;border:1px solid var(--line);border-radius:6px;background:var(--field);padding:6px 10px}
+button{min-height:44px;border:1px solid var(--line);border-radius:6px;background:none;padding:6px 16px;font-weight:600;cursor:pointer}
+button.main{background:var(--btn);color:var(--btnink);border-color:var(--btn)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+label{display:block;font-size:14px;color:var(--soft)}label>*{color:var(--ink);margin-top:2px}
+.soft{color:var(--soft);font-size:14px}.red{color:var(--red);font-weight:600}.num{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="login" hidden><form id="lf"><h1>Restaurant daily book</h1><label>Email<input id="l-email" type="email" autocomplete="username" required></label><label>Password<input id="l-pass" type="password" autocomplete="current-password" required></label><button id="l-go">Log in</button><p id="l-msg" role="alert"></p><p style="font-size:14px">Forgot your password? Ask the owner.</p></form></div>
+<dialog id="adlg" aria-labelledby="a-t"><form id="af"><h2 id="a-t">My login</h2><p class="soft" id="a-who"></p><div class="g"><label>New password<input id="a-pass" type="password" autocomplete="new-password"></label></div><p id="a-msg" role="status" style="margin-bottom:10px"></p><div class="bar"><div><button type="button" id="a-out">Log out</button></div><div><button type="button" id="a-x">Close</button><button class="main">Change password</button></div></div></form></dialog>
+<script src="config.js"></script><script src="supabase.js"></script>
+<script>
+{
+/* Login and storage for the website version. It gives the app the same three things it had inside Claude:
+   a document store (db), who is signed in (user) and file saving (downloads). */
+const $=i=>document.getElementById(i),cfg=window.BOOK_CONFIG||{},msg=t=>$('l-msg').textContent=t;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+let sb=null,me=null,enter;const signed=new Promise(r=>enter=r);
+/* store: one table, read once and then every 20 seconds for what changed */
+const docs=new Map,subs=new Set;let since=null,loaded=false,running=null;
+const parent=p=>p.slice(0,p.lastIndexOf('/')),md=()=>({fromCache:!loaded,hasPendingWrites:false});
+const shot=p=>({id:p.slice(p.lastIndexOf('/')+1),exists:docs.has(p),data:()=>docs.get(p)?.data,metadata:md()});
+const tell=changed=>{for(const s of [...subs])if(!changed||changed.some(p=>s.col?parent(p)==s.path:p==s.path))s.fire()};
+function take(rows){const ch=[];for(const r of rows){const t=Date.parse(r.updated_at),o=docs.get(r.path);if(o&&(o.t>t||o.raw==r.updated_at))continue;docs.set(r.path,{data:r.data,t,raw:r.updated_at});ch.push(r.path);if(!since||t>since)since=t}return ch}
+async function pull(){const from=since?new Date(since-10000).toISOString():null,rows=[];for(let i=0;;i+=1000){let q=sb.from('docs').select('path,data,updated_at').order('updated_at').order('path').range(i,i+999);if(from)q=q.gte('updated_at',from);const{data,error}=await q;if(error)throw error;rows.push(...data);if(data.length<1000)break}
+ const ch=take(rows),first=!loaded;loaded=true;if(first)tell();else if(ch.length)tell(ch)}
+const sync=()=>running??=pull().catch(()=>{}).finally(()=>running=null);
+const db={doc:path=>({async set(data){const{data:r,error}=await sb.from('docs').upsert({path,data}).select('path,data,updated_at');if(error)throw{code:error.code=='42501'?'invalid_argument':'unavailable',message:error.message};take(r);tell([path])},onSnapshot(f){return sub({path,fire:()=>f(shot(path))})}}),
+ collection:path=>({onSnapshot(f){return sub({path,col:true,fire:()=>f({docs:[...docs.keys()].filter(k=>parent(k)==path).sort().map(shot),metadata:md()})})}})};
+function sub(s){subs.add(s);if(loaded)setTimeout(()=>subs.has(s)&&s.fire());return()=>subs.delete(s)}
+async function owner(){for(;;){const{data,error}=await sb.rpc('is_owner');if(!error)return data===true;$('status').textContent=/^(PGRST202|42883|42P01)$/.test(error.code)?'The database is not set up yet. Run setup.sql in Supabase.':'Cannot reach your records. Trying again…';await wait(4000)}}
+const user={id:async()=>me.id,isOwner:owner};
+/* on a phone the share sheet opens, so a PDF can go straight to mail or LINE */
+const TYPE={pdf:'application/pdf',csv:'text/csv',json:'application/json'};
+const downloads={async save({filename,data}){const f=new File([data],filename,{type:TYPE[filename.split('.').pop()]||'application/octet-stream'});
+ if(matchMedia('(pointer:coarse)').matches&&navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f]});return{status:'saved'}}catch(e){if(e.name=='AbortError')throw{code:'declined'}}}
+ const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);return{status:'saved'}}};
+/* unsaved typing is kept on this device for the person signed in, so switching apps does not lose it */
+let snap=null;const slot=()=>'book-draft-'+me.id;
+const keep=()=>{if(!me||!snap)return;try{const{D,...s}=snap();localStorage.setItem(slot(),JSON.stringify({at:Date.now(),s}))}catch{}};
+const back=()=>{try{const{at,s}=JSON.parse(localStorage.getItem(slot()));return Date.now()-at<18e5?s:{drafts:s.drafts}}catch{return null}};
+let kt;document.addEventListener('input',()=>{clearTimeout(kt);kt=setTimeout(keep,600)});document.addEventListener('click',()=>{clearTimeout(kt);kt=setTimeout(keep,600)});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)keep();else if(me)sync()});addEventListener('pagehide',keep);addEventListener('online',()=>me&&sync());
+window.claude={use:async n=>{await signed;return{db,user,downloads}[n]||null},hot:{snapshot:f=>{snap=f},ready:f=>signed.then(()=>f(back()))}};
+/* owner only: bring in a backup file */
+window.BOOK={async restore(files){const rows=[];for(const c of ['staff','items','days','pay','setup'])for(const id in files[c]||{})rows.push({path:c+'/'+id,data:files[c][id]});if(!rows.length)throw Error('empty');for(let i=0;i<rows.length;i+=200){const{error}=await sb.from('docs').upsert(rows.slice(i,i+200));if(error)throw error}await(running||0);await sync();return rows.length}};
+
+/* login */
+async function go(s){me=s.user;$('login').hidden=true;$('acct').hidden=false;enter();for(;;){await sync();if(loaded)break;await wait(4000)}setInterval(()=>{if(!document.hidden)sync()},20000)}
+document.addEventListener('DOMContentLoaded',async()=>{
+ const show=()=>{$('login').hidden=false;$('l-email').focus()};
+ if(!/^https?:\/\//.test(cfg.url||'')||/PASTE/.test(cfg.key||'PASTE')){$('login').hidden=false;$('l-go').disabled=true;msg('Not set up yet: open config.js and paste your Supabase project URL and publishable key.');return}
+ if(/^sb_secret_/.test(cfg.key)){$('login').hidden=false;$('l-go').disabled=true;msg('Stop: config.js holds a secret key. Replace it with the publishable key, and delete that secret key in Supabase.');return}
+ sb=supabase.createClient(cfg.url.replace(/\/+$/,''),cfg.key);
+ sb.auth.onAuthStateChange((ev,s)=>{if(me&&(ev=='SIGNED_OUT'||(s&&s.user.id!=me.id)))setTimeout(()=>location.reload())});
+ const{data}=await sb.auth.getSession();if(data.session)go(data.session);else show();
+ $('lf').addEventListener('submit',async e=>{e.preventDefault();$('l-go').disabled=true;msg('Checking…');let r;try{r=await sb.auth.signInWithPassword({email:$('l-email').value.trim(),password:$('l-pass').value})}catch{r={error:{}}}
+  $('l-go').disabled=false;if(r.error){msg(r.error.code=='invalid_credentials'||r.error.status==400?'The email or password is not right.':r.error.status==429?'Too many tries. Wait a few minutes.':'Could not connect. Check your internet and try again.');return}$('l-pass').value='';msg('');go(r.data.session)});
+ $('acct').onclick=()=>{$('a-who').textContent=me.email;$('a-msg').textContent='';$('a-pass').value='';$('adlg').showModal()};
+ $('a-x').onclick=()=>$('adlg').close();$('a-out').onclick=async()=>{keep();await sb.auth.signOut({scope:'local'});location.reload()};
+ $('af').addEventListener('submit',async e=>{e.preventDefault();const p=$('a-pass').value;if(p.length<10){$('a-msg').textContent='Use at least 10 letters or numbers.';return}const{error}=await sb.auth.updateUser({password:p});$('a-msg').textContent=error?'Not changed. '+(error.message||'Try again.'):'Password changed.';if(!error)$('a-pass').value=''});
+});
+}
+</script>
+<style>
+header{background:var(--top);color:#2a1220}header .in{padding-block:18px 0}
+header :focus-visible{outline-color:#2a1220}
+.hd{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;justify-content:space-between}h1{font-size:32px;line-height:1.05;font-weight:800}
+#status{font-size:14px;font-weight:600}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding-block:18px}
+.figs span{display:block;font-size:14px}.figs b{font-size:clamp(20px,5.2vw,44px);line-height:1.1;font-weight:800;font-variant-numeric:tabular-nums}
+nav{display:flex;gap:2px;overflow-x:auto}nav button{flex:1 0 auto;border:0;border-radius:8px 8px 0 0;padding:8px 12px;color:#2a1220}
+nav button[aria-current=page]{background:var(--bg);color:var(--ink)}
+.sw{width:200px;color:#2a1220}.sw select{background:#fff;color:#2a1220;border-color:#2a1220;font-weight:600}#status{flex-basis:100%}#acct{border-color:#2a1220;color:#2a1220}#login{position:fixed;inset:0;z-index:5;background:#f6b81a;color:#2a1220;display:grid;place-items:center;padding:16px;overflow:auto}#login form{width:min(400px,100%);display:grid;gap:14px}#login label{color:#2a1220}#login input{background:#fff;color:#2a1220;border-color:#2a1220}#login button{background:#2a1220;color:#fff}#login :focus-visible{outline-color:#2a1220}
+</style>
+<header><div class="in"><div class="hd"><h1 id="title">Restaurant daily book</h1><label class="sw">Store<select id="store"></select></label><button id="acct" type="button" hidden>My login</button><span id="status" role="status">Loading your records…</span></div>
+<div class="figs" id="figs"></div>
+<nav id="nav" aria-label="Sections"></nav></div></header>
+<style>
+main{padding-block:24px 110px}section{padding-block:20px;border-top:1px solid var(--line)}section:first-child{border:0;padding-top:0}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:end;justify-content:space-between;margin-bottom:12px}.bar>div{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.bar label{width:180px}
+.g{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+.row{display:grid;gap:8px;align-items:end;padding-block:10px;border-bottom:1px solid var(--line)}
+.row .out{grid-column:1/-1;font-size:14px;color:var(--soft)}.x{padding:6px 10px}
+.sh{grid-template-columns:2fr 1fr 1fr 1fr auto}.ex{grid-template-columns:2fr 1.4fr 1.2fr auto}.st{grid-template-columns:2fr 1.4fr 1fr 1.2fr auto}
+@media(max-width:640px){.sh,.ex,.st{grid-template-columns:1fr 1fr 1fr}.row .wide{grid-column:1/-1}.ex{grid-template-columns:1.2fr 1fr auto}.st{grid-template-columns:1fr 1fr auto}.st .wide2{grid-column:1/-1}.sh .x{grid-column:1/-1}}
+.savebar{position:fixed;inset:auto 0 0;background:var(--bg);border-top:1px solid var(--line);padding-block:10px;z-index:2}.savebar .in{display:flex;gap:10px;align-items:center;justify-content:flex-end}.savebar span{margin-right:auto}
+.card{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding-block:14px;border-bottom:1px solid var(--line);align-items:center}.card b{font-size:18px}.card .big{font-size:22px;font-weight:800;text-align:right}
+.card .g{grid-column:1/-1;margin-top:6px}.su{grid-template-columns:minmax(0,1fr) auto}.su:has(select){grid-template-columns:2fr 1fr auto}.tip{background:var(--field);padding:12px 16px;border-radius:8px;margin-bottom:20px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-block:4px 12px}.chips button[aria-pressed=true]{background:var(--top);color:#2a1220;border-color:var(--top)}.chips button{max-width:100%;overflow-wrap:anywhere}input.amt{font-size:24px;font-weight:800}.tot{margin-top:18px}.tot b{font-size:32px;line-height:1.1}h3{font-size:18px;margin-block:14px 4px}.er{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:flex-end}
+.empty{padding:36px 0;max-width:52ch}.empty p{margin-block:6px 16px}
+.h{display:grid;grid-template-columns:minmax(0,9.5em) minmax(0,1fr) auto;gap:10px;align-items:center;padding-block:5px}.h i{display:block;height:18px;background:var(--top);border-radius:2px}.h i.r{background:var(--red)}
+.cols{display:flex;align-items:end;gap:2px;height:180px;border-bottom:1px solid var(--line)}.cols i{flex:1;background:var(--top)}.ax{display:flex;gap:2px}.ax span{flex:1;font-size:13px;color:var(--soft);white-space:nowrap}
+dialog{border:0;border-radius:12px;background:var(--bg);color:var(--ink);width:min(560px,94vw);max-height:90dvh;padding:22px}dialog::backdrop{background:#0008}dialog .g{margin-block:14px}dialog .bar{margin:0}
+</style>
+<main class="in" id="main"></main>
+<div class="savebar" id="savebar" hidden><div class="in"><span class="soft" id="dirty"></span><button id="daypdf" hidden>PDF of this day</button><button id="undo">Undo changes</button><button class="main" id="save">Save day</button></div></div>
+<dialog id="dlg" aria-labelledby="dt"></dialog>
+<script>
+{
+const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const num=v=>{const n=parseFloat(String(v??'').normalize('NFKC').replace(/[^\d.]/g,''));return isFinite(n)?n:0};
+const yen=n=>(Math.round(n)<0?'−':'')+'¥'+Math.abs(Math.round(n)).toLocaleString('en-US'),q=n=>+(+n).toFixed(2);
+const pad=n=>String(n).padStart(2,'0'),iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const add=(s,n)=>{const[y,m,d]=s.split('-').map(Number);return iso(new Date(y,m-1,d+n))};
+const lastDay=m=>{const[y,n]=m.split('-').map(Number);return iso(new Date(y,n,0))};
+// before 5 am the working day is still yesterday
+const today=()=>{const d=new Date();d.setHours(d.getHours()-5);return iso(d)};
+const hm=m=>Math.floor(m/60)+'h'+(m%60?pad(Math.round(m%60))+'m':'');
+const clone=o=>JSON.parse(JSON.stringify(o)),newId=()=>'n'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const PREMIUM=.25,DAYMAX=480; // extra 25% over 8 hours a day, and 22:00-05:00
+const o=(id,name,kind)=>({id,name,...(kind?{kind}:{})});
+// used until the owner saves the Setup tab. An expense type's id is its first name, as older records hold it.
+const DEF={company:'',stores:[o('s1','Store 1'),o('s2','Store 2'),o('s3','Store 3')],
+ sales:[o('cash','Cash'),o('card','Card'),o('qr','QR (PayPay)'),o('uber','Uber Eats'),o('demae','Demae-can'),o('delivery','Other delivery')],
+ cats:['Rent','Gas, water, electricity','Supplies','Repairs','Advertising','Delivery and card fees','Other'].map(c=>o(c,c)),extra:[]};
+const KINDS={in:'Bought',used:'Used',waste:'Thrown away',count:'Counted (reset)'},XK={yen:'Yen',num:'Number',text:'Words'};
+const TABS={today:'Today',exp:'Expenses',stock:'Stock',staff:'Staff',pay:'Salary',report:'Report',setup:'Setup'};
+const S={staff:{},items:{},days:{},pay:{},setup:{},mgrs:{}},ok={};
+/* Who sees what. The owner reads and writes everything. A manager reads and writes only mgr/<own id>:
+   mgr/<id> their name, mgr/<id>/box/config what the owner lets them see (names, no pay), mgr/<id>/days/<date> what they send.
+   RAW is what the owner saved; S.days is RAW joined with what managers sent. */
+let role=null,uid=null,cfg=null,RAW={},REQ={},MD={},MOK={},SENT={},CONF={};
+let db=null,dl=null,view='today',store='all',date=today(),month=date.slice(0,7),drafts={},cur=null,SD=null,XF=null,find='',ftype='',gone=null,stale=false,D=null,failed=false,saving=false;
+const ready=()=>db&&!failed&&(role=='owner'?Object.keys(S).every(c=>ok[c]):role=='mgr'&&ok.cfg&&ok.days);
+const mready=()=>Object.keys(S.mgrs).every(i=>!S.mgrs[i].spans?.length||MOK[i]);
+const C=()=>S.setup.main||DEF,act_=l=>l.filter(x=>!x.off),nameOf=(l,id)=>C()[l].find(x=>x.id==id)?.name||id||'';
+const stores=()=>act_(C().stores),sname=id=>id?nameOf('stores',id):'Not linked to a store';
+// Store s1's records are keyed by date alone; other stores add _store
+const K=(d,s)=>s=='s1'?d:d+'_'+s,kd=k=>k.slice(0,10),ks=k=>k.slice(11)||'s1';
+const keys=(pre,st='all',src=S.days)=>Object.keys(src).filter(k=>k.startsWith(pre)&&(st=='all'||ks(k)==st)).sort();
+
+/* calculations */
+const blank=()=>({sales:{},guests:0,exp:[],shifts:[],stock:[],x:{},note:''});
+const load=k=>drafts[k]||{...blank(),...clone(S.days[k]||{})};
+const sum=(a,f)=>a.reduce((t,x)=>t+(+f(x)||0),0);
+const sales=d=>sum(Object.values(d.sales||{}),v=>v);
+const buys=d=>sum((d.stock||[]).filter(r=>r.kind=='in'),r=>r.cost);
+const exps=d=>sum(d.exp||[],r=>r.amt);
+const mins=t=>{const m=/^(\d+):(\d+)/.exec(t||'');return m?m[1]*60+ +m[2]:NaN};
+function work(r){const a=mins(r.in);let b=mins(r.out);if(!(a>=0&&b>=0)||a==b)return{min:0,night:0};if(b<a)b+=1440;
+ const f=(x,y)=>Math.max(0,Math.min(b,y)-Math.max(a,x)),min=Math.max(0,b-a-(r.brk||0));return{min,night:Math.min(min,f(0,300)+f(1320,1740))}}
+// one person's day is added up over all stores, so 8 hours means 8 hours in total
+function dayPay(d,live){const src=live?{...S.days,...drafts}:S.days,g={};for(const k of keys(d,'all',src))for(const r of src[k].shifts||[]){const w=work(r);if(!r.id||!w.min)continue;const x=g[r.id]??={min:0,night:0,ot:0,wage:0,trans:0,rate:0,by:{}};
+ x.min+=w.min;x.night+=w.night;x.by[ks(k)]=(x.by[ks(k)]||0)+w.min;x.rate=+r.rate||0;x.trans=Math.max(x.trans,+r.trans||0);x.wage+=x.rate/60*(w.min+w.night*PREMIUM)}
+ for(const x of Object.values(g)){x.ot=Math.max(0,x.min-DAYMAX);x.wage+=x.rate/60*x.ot*PREMIUM}return g}
+const hourly=(d,st='all',live)=>sum(Object.values(dayPay(d,live)),x=>(x.wage+x.trans)*(st=='all'?1:(x.by[st]||0)/x.min));
+const monthDays=m=>[...new Set(keys(m).map(kd))];
+function pay(id,m){const s=S.staff[id],p=S.pay[m+'_'+id]||{};if(p.paid&&p.snap)return{...p.snap,p};
+ const t={min:0,ot:0,night:0,days:0,wage:0,trans:0,base:0};for(const d of monthDays(m)){const x=dayPay(d)[id];if(!x)continue;t.days++;for(const k of['min','ot','night','wage','trans'])t[k]+=x[k]}
+ if(s&&(!s.start||s.start.slice(0,7)<=m)&&(!s.left||s.left.slice(0,7)>=m)){const w=s.type=='monthly'?+s.salary||0:0,f=+s.transM||0;t.wage+=w;t.trans+=f;t.base=w+f} // base: paid by the month, whatever the days
+ t.wage=Math.round(t.wage);t.trans=Math.round(t.trans);t.gross=t.wage+t.trans+(+p.extra||0);t.net=t.gross-(+p.advance||0)-(+p.deduct||0);t.p=p;return t}
+const payees=m=>Object.keys(S.staff).filter(id=>{const s=S.staff[id];return S.pay[m+'_'+id]||((!s.left||s.left.slice(0,7)>=m)&&(!s.start||s.start.slice(0,7)<=m))||pay(id,m).days}).sort((a,b)=>S.staff[a].name.localeCompare(S.staff[b].name));
+function staffCost(m,st){const P=payees(m);if(st=='all')return sum(P,i=>pay(i,m).gross);
+ return sum(monthDays(m),d=>hourly(d,st))+sum(P.filter(i=>S.staff[i].store==st),i=>{const t=pay(i,m);return(t.base??(S.staff[i].type=='monthly'?t.wage:0))+(+t.p.extra||0)})}
+function levels(live,until='9999'){const L={};for(const id in S.items)L[id]={qty:+S.items[id].start||0,cost:0};const all=live?{...S.days,...drafts}:S.days;
+ for(const k of Object.keys(all).sort()){if(kd(k)>until)continue;for(const r of all[k].stock||[]){const l=L[r.id];if(!l)continue;const n=+r.qty||0;if(r.kind=='count')l.qty=n;else l.qty+=r.kind=='in'?n:-n;if(r.kind=='in'&&n&&r.cost)l.cost=r.cost/n}}return L}
+const istore=i=>S.items[i].store||'s1',low=(id,l)=>!S.items[id].off&&l.qty<=(+S.items[id].low||0);
+const week=(id,d)=>{let m=0;for(let i=0;i<7;i++)m+=dayPay(add(d,-i),true)[id]?.min||0;return m};
+function monthSum(m,st){const r={sales:0,buys:0,exp:0,guests:0,by:{},cat:{},x:{}};for(const k of keys(m,st)){const x=S.days[k];r.sales+=sales(x);r.buys+=buys(x);r.exp+=exps(x);if(+x.guests){r.guests+=+x.guests;r.gs=(r.gs||0)+sales(x)}for(const i in x.sales)r.by[i]=(r.by[i]||0)+(+x.sales[i]||0);for(const e of x.exp||[])r.cat[e.cat]=(r.cat[e.cat]||0)+(+e.amt||0);for(const i in x.x||{})if(typeof x.x[i]=='number')r.x[i]=(r.x[i]||0)+x.x[i]}
+ r.staff=staffCost(m,st);r.left=r.sales-r.buys-r.exp-r.staff;return r}
+const entered=d=>d&&!d.expOnly; // expOnly: made by the Expenses tab, the daily form is still to do
+const usedStores=m=>C().stores.filter(s=>!s.off||keys(m,s.id).length);
+const lines=(l,has)=>C()[l].filter(x=>!x.off||has(x.id)); // hidden lines still show where they hold an amount
+const types=m=>{const b=monthSum(m,'all').by,k=lines('sales',i=>b[i]);return[...k,...Object.keys(b).filter(i=>b[i]&&!C().sales.some(x=>x.id==i)).map(i=>o(i,i))]};
+function missing(m){const end=lastDay(m)<today()?lastDay(m):add(today(),-1);return stores().map(s=>{const f=keys('',s.id)[0],a=[];if(!f)return[s.name,'No records yet'];for(let d=kd(f)>m+'-01'?kd(f):m+'-01';d<=end;d=add(d,1))if(!entered(S.days[K(d,s.id)]))a.push(+d.slice(8));return[s.name,a.length?a.join(', '):'None']})}
+
+/* managers' numbers */
+const act1=m=>m?.spans?.find(x=>!x.to);
+const rateAt=(s,d)=>(s.old||[]).filter(x=>d<=x.to).sort((a,b)=>a.to<b.to?-1:a.to>b.to?1:0)[0]||s;
+function conv(id,d,m,st){const n=v=>Number.isFinite(+v)&&+v>0?Math.min(+v,1e9):0,t=v=>String(v??'').slice(0,500),l=(v,k)=>Array.isArray(v)?v.slice(0,k).filter(x=>x&&typeof x=='object'):[],tm=v=>/^\d\d:\d\d/.test(v)?t(v).slice(0,5):'';
+ const o={...blank(),mv:t(m.sent),by:S.mgrs[id].name,guests:n(m.guests),note:t(m.note)};for(const x of C().sales)if(n(m.sales?.[x.id]))o.sales[x.id]=n(m.sales[x.id]);
+ o.exp=l(m.exp,300).map(e=>({what:t(e.what),cat:C().cats.some(c=>c.id==e.cat)?e.cat:'Other',amt:n(e.amt),mg:1}));
+ o.shifts=l(m.shifts,200).filter(x=>S.staff[x.id]).map(x=>{const a=rateAt(S.staff[x.id],d);return{id:x.id,in:tm(x.in),out:tm(x.out),brk:n(x.brk),rate:a.type=='monthly'?0:+a.rate||0,trans:+a.trans||0}});
+ o.stock=l(m.stock,300).filter(x=>S.items[x.id]&&istore(x.id)==st&&KINDS[x.kind]).map(x=>({id:x.id,kind:x.kind,qty:n(x.qty),cost:x.kind=='in'?n(x.cost):0}));
+ for(const x of C().extra)if(m.x?.[x.id])o.x[x.id]=x.kind=='text'?t(m.x[x.id]):n(m.x[x.id]);return o}
+function merge(){if(role=='mgr'){S.days={};if(cfg?.store)for(const d in MD.me||{})if(d>=cfg.from)S.days[K(d,cfg.store)]=MD.me[d];return}
+ SENT={};CONF={};S.days={...RAW};for(const id in MD)for(const d in MD[id]){const sp=/^\d{4}-\d\d-\d\d$/.test(d)&&S.mgrs[id]?.spans?.find(x=>x.from<=d&&(!x.to||d<=x.to)),k=sp&&K(d,sp.store),m=MD[id][d];if(k&&!(SENT[k]?.mv>String(m.sent)))SENT[k]=conv(id,d,m,sp.store)}
+ for(const k in SENT){const a=RAW[k],m=SENT[k];if(!a)S.days[k]=m;else if(a.expOnly)S.days[k]={...m,exp:[...m.exp,...(a.exp||[])]};else if(a.mv!=m.mv)CONF[k]=true}}
+const setDay=(k,d)=>{if(role=='mgr')MD.me[kd(k)]=d;else RAW[k]=d;merge()};
+// what one manager may see: names for the form, never pay, rates or other stores
+function cfgOf(id){const a=act1(S.mgrs[id]);if(!a)return'{"closed":1}';const l=k=>C()[k].map(x=>({id:x.id,name:x.name,kind:x.kind,off:x.off})),so=o=>Object.keys(o).sort(),old=add(today(),-10);
+ return JSON.stringify({store:a.store,from:a.from,setup:{company:C().company||'',stores:[{id:a.store,name:sname(a.store)}],sales:l('sales'),cats:l('cats'),extra:l('extra')},
+ staff:Object.fromEntries(so(S.staff).filter(i=>(!S.staff[i].store||S.staff[i].store==a.store)&&(!S.staff[i].left||S.staff[i].left>old)).map(i=>[i,{name:S.staff[i].name,max:S.staff[i].max||0,left:S.staff[i].left||''}])),
+ items:Object.fromEntries(so(S.items).filter(i=>istore(i)==a.store).map(i=>[i,{name:S.items[i].name,unit:S.items[i].unit||'',store:a.store,off:!!S.items[i].off}]))})}
+let syncing=false,syncT;
+const later=()=>{clearTimeout(syncT);syncT=setTimeout(sync,600)};
+async function sync(){if(role!='owner'||!ready()||syncing)return;syncing=true;try{for(const id in S.mgrs){const j=cfgOf(id);if(S.mgrs[id].j===j||(!S.mgrs[id].spans?.length&&!S.mgrs[id].j))continue;await db.doc('mgr/'+id+'/box/config').set({j});const m={...S.mgrs[id],j};await db.doc('mgrs/'+id).set(m);S.mgrs[id]=m}}catch(e){say('Could not update the managers’ pages. Check your internet.')}syncing=false}
+const hhmm=t=>{const d=new Date(t);return isNaN(d)?'':pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes())};
+const waiting=()=>Object.keys(REQ).filter(i=>!S.mgrs[i]);
+const clash=k=>CONF[k]?`<div class="tip">${esc(SENT[k].by)} sent other numbers for this day (sales ${yen(sales(SENT[k]))}). You are looking at yours. <button data-a="usem-${k}">Use the manager's</button> <button data-a="keepm-${k}">Keep mine</button></div>`:'';
+const mfrom=()=>{const w=add(today(),-7);return cfg.from>w?cfg.from:w};
+const unsent=()=>{const a=[];for(let d=mfrom();d<today();d=add(d,1))if(!S.days[K(d,store)])a.push(d);return a};
+function msec(){const row=(i,t,b)=>`<div class="card"><div><b>${esc(S.mgrs[i]?.name||String(REQ[i]?.name||'No name').slice(0,60))}</b><div class="soft">${t}</div></div><div class="er">${b}</div></div>`,free=stores().filter(s=>!Object.values(S.mgrs).some(m=>act1(m)?.store==s.id)),allow=i=>free.length?`<label>Store<select id="ms-${esc(i)}">${opt([['','Choose…'],...free.map(s=>[s.id,s.name])],'')}</select></label><button class="main" data-a="mallow-${esc(i)}">Allow</button>`:'<span class="soft">Every store has a manager</span>';
+ const w=waiting(),all=Object.keys(S.mgrs),on=all.filter(i=>act1(S.mgrs[i])),off=all.filter(i=>!act1(S.mgrs[i]));
+ return`<section><h2>Store managers</h2><p class="soft">A manager sees only the daily form of their own store. They never see salaries, profit or other stores. Create each manager’s email and password in Supabase first. Only allow people whose name you know.</p>${w.map(i=>row(i,'<span class="red">Wants to join</span>',allow(i)+`<button data-a="mno-${esc(i)}">Say no</button>`)).join('')}${on.map(i=>row(i,'Manager of '+esc(sname(act1(S.mgrs[i]).store)),`<button data-a="mstop-${esc(i)}">Stop access</button>`)).join('')}${off.length?`<details><summary>No access (${off.length})</summary>${off.map(i=>row(i,'Cannot send numbers',allow(i))).join('')}</details>`:''}${w.length||on.length?'':'<p style="margin-top:10px">No managers yet. When a manager opens this page and writes their name, they show here.</p>'}</section>`}
+
+/* views */
+const idp=p=>'f-'+p.replace(/[^\w-]/g,'-');
+const inp=(p,v,lab,c='')=>`<label class="${c}">${esc(lab)}<input id="${idp(p)}" data-p="${esc(p)}" data-n inputmode="decimal" value="${v||''}" placeholder="0"></label>`;
+const txt=(p,v,lab,type='text',c='')=>`<label class="${c}">${esc(lab)}<input id="${idp(p)}" data-p="${esc(p)}" type="${type}" value="${esc(v)}"></label>`;
+const opt=(opts,v)=>opts.map(([k,t])=>`<option value="${esc(k)}"${k==v?' selected':''}>${esc(t)}</option>`).join('');
+const sel=(p,v,lab,opts,c='')=>`<label class="${c}">${lab}<select id="${idp(p)}" data-p="${p}">${opt(opts,v)}</select></label>`;
+const pick=(ob,v,off,f=()=>true)=>[['','Choose…'],...Object.keys(ob).filter(k=>k==v||(!ob[k][off]&&f(k))).sort((a,b)=>ob[a].name.localeCompare(ob[b].name)).map(k=>[k,ob[k].name])];
+const nameStores=()=>role=='mgr'||!ready()?'':(waiting().length?`<p class="tip">${esc(waiting().map(i=>String(REQ[i].name||'Someone').slice(0,60)).join(', '))} wants to join as a manager. <button data-v="setup">Choose their store</button></p>`:'')+(S.setup.main?'':'<p class="tip">Start in the Setup tab: write your company name and your store names, and add any line you want. <button data-v="setup">Open Setup</button></p>');
+const dayBar=t=>`<div class="bar"><h2>${esc(t)}</h2><div><button data-a="pd" aria-label="Previous day">‹</button><label>Working day<input id="date" type="date" value="${date}"></label><button data-a="nd" aria-label="Next day">›</button></div></div>`;
+const monthBar=t=>`<div class="bar"><h2>${esc(t)}</h2><div><button data-a="pm" aria-label="Previous month">‹</button><label>Month<input id="month" type="month" value="${month}"></label><button data-a="nm" aria-label="Next month">›</button></div></div>`;
+const hbar=(l,x,mx,tot,c='')=>`<div class="h"><span>${esc(l)}</span><i class="${c}" style="width:${Math.max(0,Math.min(100,x/(mx||1)*100))}%"></i><b class="num">${yen(x)} <span class="soft">${tot?Math.round(x/tot*100)+'%':''}</span></b></div>`;
+const V={
+join(){const me=REQ.me;return cfg?.closed?'<div class="empty"><h2>Your access is closed</h2><p>Please ask the owner if this is a mistake.</p></div>':me?`<div class="empty"><h2>Thank you, ${esc(me.name)}</h2><p>The owner will now choose your store. This page opens by itself when that is done. You can close it and come back later.</p></div>`:`<div class="empty"><h2>Are you a store manager?</h2><p>Write your name. The owner will choose your store, and then you can send the numbers every day.</p><form id="jf"><label>Your name<input id="j-name" maxlength="60" autocomplete="name"></label><button class="main" style="margin-top:12px">Ask to join</button></form></div>`},
+today(){if(store=='all'){cur=null;const by={};for(const k of keys(date))for(const i in S.days[k].sales)by[i]=(by[i]||0)+S.days[k].sales[i];const tot=sum(Object.values(by),v=>v);
+ return nameStores()+`<section>${dayBar('All stores')}${stores().map(s=>{const k=K(date,s.id),d=S.days[k],c=d?buys(d)+exps(d)+hourly(date,s.id):0;return`<div class="card"><div><b>${esc(s.name)}</b>${d?`<div class="soft">Costs ${yen(c)}, left over ${yen(sales(d)-c)}</div>`:'<div class="red">Nothing entered</div>'}${d&&!entered(d)?'<div class="red">Only expenses entered</div>':''}${d?.by?`<div class="soft">Sent by ${esc(d.by)}, ${hhmm(d.mv)}</div>`:''}${drafts[k]?'<div class="red">Has changes not saved</div>':''}</div><div><div class="big num">${d?yen(sales(d)):'–'}</div><button data-a="go-${s.id}">${entered(d)?'Open':'Enter numbers'}</button></div></div>${clash(k)}`}).join('')}</section>
+ ${tot?`<section><h2>Sales by type</h2>${lines('sales',i=>by[i]).map(t=>hbar(t.name,by[t.id]||0,tot,tot)).join('')}</section>`:''}
+ ${dl?`<section><button class="main" data-a="pdfday"${keys(date).length?'':' disabled'}>PDF of this day, all stores</button></section>`:''}`}
+if(role=='mgr'){if(date<mfrom())date=mfrom();if(date>today())date=today()}cur=load(K(date,store));const f=cur,un=role=='mgr'?unsent():[];return nameStores()+clash(K(date,store))+(un.length?`<div class="tip">Not sent yet: ${un.map(d=>`<button data-a="day-${d}">${d.slice(5)}</button>`).join(' ')}</div>`:'')+`<section>${dayBar('Sales')}
+<div class="g">${lines('sales',i=>f.sales[i]).map(t=>inp('sales.'+t.id,f.sales[t.id],t.name+' ¥')).join('')}${inp('guests',f.guests,'Number of guests')}</div></section>
+${lines('extra',i=>f.x[i]).length?`<section><h2 style="margin-bottom:12px">My own lines</h2><div class="g">${lines('extra',i=>f.x[i]).map(t=>t.kind=='text'?txt('x.'+t.id,f.x[t.id],t.name):inp('x.'+t.id,f.x[t.id],t.name+(t.kind=='yen'?' ¥':''))).join('')}</div></section>`:''}
+<section><div class="bar"><h2>Expenses</h2><button data-a="add-exp">Add expense</button></div><p class="soft">Rent, bills and supplies. ${role=='mgr'?'Ingredients from the list go in stock below. Write each one only once.':'Ingredients go in stock below, and wages are worked out for you.'}</p>
+${f.exp.map((r,i)=>`<div class="row ex">${txt(`exp.${i}.what`,r.what,'What for (shop name)','text','wide')}${sel(`exp.${i}.cat`,r.cat,'Type',lines('cats',c=>c==r.cat).map(c=>[c.id,c.name]))}${inp(`exp.${i}.amt`,r.amt,'Amount ¥')}<button class="x" data-a="del-exp-${i}">Remove</button></div>`).join('')}</section>
+<section><div class="bar"><h2>Staff hours</h2><div>${f.shifts.length?'':'<button data-a="copy">Same as last day</button>'}<button data-a="add-shifts">Add staff</button></div></div>
+${Object.keys(S.staff).length?'':'<p class="soft">'+(role=='mgr'?'The owner has not added staff yet.':'Add your team in the Staff tab first, then pick them here.')+'</p>'}
+${f.shifts.map((r,i)=>`<div class="row sh">${sel(`shifts.${i}.id`,r.id,'Name',pick(S.staff,r.id,'left'),'wide')}${txt(`shifts.${i}.in`,r.in,'Start','time')}${txt(`shifts.${i}.out`,r.out,'Finish','time')}${inp(`shifts.${i}.brk`,r.brk,'Break (min)')}<button class="x" data-a="del-shifts-${i}">Remove</button><span class="out" id="so-${i}"></span></div>`).join('')}</section>
+<section><div class="bar"><h2>Stock in and out</h2><button data-a="add-stock">Add stock</button></div>
+${Object.keys(S.items).some(i=>istore(i)==store)?'':'<p class="soft">'+(role=='mgr'?'The owner has not added ingredients yet.':'Add this store\'s ingredients in the Stock tab first, then pick them here.')+'</p>'}
+${f.stock.map((r,i)=>`<div class="row st">${sel(`stock.${i}.id`,r.id,'Item',pick(S.items,r.id,'off',k=>istore(k)==store),'wide')}${sel(`stock.${i}.kind`,r.kind,'What happened',Object.entries(KINDS),'wide2')}${inp(`stock.${i}.qty`,r.qty,'Quantity')}${r.kind=='in'?inp(`stock.${i}.cost`,r.cost,'Total paid ¥'):'<span></span>'}<button class="x" data-a="del-stock-${i}">Remove</button><span class="out" id="to-${i}"></span></div>`).join('')}</section>
+<section><label>Note for the day<textarea id="f-note" data-p="note" rows="2">${esc(f.note)}</textarea></label></section>`},
+exp(){const f=xf(),ed=f.edit,cs=lines('cats',c=>c==f.cat);REC=ed?[]:recent(f.store);
+return`<form id="ef"><section><div class="bar"><h2>${ed?'Change expense':'Add expense'}</h2></div>
+${REC.length?`<p class="soft">Tap to use again</p><div class="chips">${REC.map((e,i)=>`<button type="button" data-a="erec-${i}">${esc(e.what||nameOf('cats',e.cat))} ${yen(e.amt)}</button>`).join('')}</div>`:''}
+<div class="g"><label>Amount ¥<input id="e-amt" data-e="amt" class="amt" inputmode="numeric" value="${esc(f.amt)}" placeholder="0" autocomplete="off"></label><label>What for (shop name)<input id="e-what" data-e="what" value="${esc(f.what)}" autocomplete="off"></label><label>Store<select id="e-store" data-e="store">${opt(stores().map(s=>[s.id,s.name]),f.store)}</select></label><label>Date<input id="e-date" data-e="date" type="date" value="${f.date}"></label></div>
+<p class="soft" style="margin-top:12px">Type</p><div class="chips">${cs.map(c=>`<button type="button" data-a="ecat-${C().cats.indexOf(c)}" aria-pressed="${c.id==f.cat}">${esc(c.name)}</button>`).join('')}</div>
+<div class="bar" style="margin-top:14px"><div><button class="main" id="esave">${ed?'Save change':'Add expense'}</button>${ed?'<button type="button" data-a="ecancel">Cancel</button><button type="button" class="red" data-a="edelete">Delete</button>':''}</div></div>
+${gone?`<p class="tip">Deleted ${esc(gone.row.what||'expense')}, ${yen(gone.row.amt)}. <button type="button" data-a="eback">Put it back</button></p>`:''}</section></form>
+<section>${monthBar(store=='all'?'All stores':sname(store))}<div class="g"><label>Search<input id="e-find" type="search" value="${esc(find)}" placeholder="Shop, type or amount"></label><label>Type<select id="e-type">${opt([['','All types'],...lines('cats',c=>monthSum(month,'all').cat[c]).map(c=>[c.id,c.name])],ftype)}</select></label></div><div id="elist">${elist()}</div></section>`},
+stock(){const L=levels(),ids=Object.keys(S.items).filter(i=>store=='all'||istore(i)==store).sort((a,b)=>low(b,L[b])-low(a,L[a])||S.items[a].name.localeCompare(S.items[b].name)),on=ids.filter(i=>!S.items[i].off),off=ids.filter(i=>S.items[i].off);
+const card=id=>{const s=S.items[id],l=L[id];return`<div class="card"><div><b>${esc(s.name)}</b><div class="soft">${store=='all'?esc(sname(istore(id)))+'. ':''}Reorder at ${q(s.low||0)} ${esc(s.unit)}${l.cost?', last price '+yen(l.cost)+' per '+esc(s.unit||'unit'):''}</div>${low(id,l)?`<span class="red">${l.qty<0?'Below zero: count it again':'Time to reorder'}</span>`:''}</div><div><div class="big num">${q(l.qty)} ${esc(s.unit)}</div><button data-a="item-${id}">Edit</button></div></div>`};
+return ids.length?`<section><div class="bar"><h2>Stock on hand</h2><button class="main" data-a="item-">Add item</button></div>${on.map(card).join('')}${off.length?`<details><summary>No longer used (${off.length})</summary>${off.map(card).join('')}</details>`:''}</section>`:
+`<div class="empty"><h2>What is in the kitchen?</h2><p>Add each ingredient once, with how much you have now. After that, stock moves up and down from the daily form.</p><button class="main" data-a="item-">Add first item</button></div>`},
+staff(){const ids=Object.keys(S.staff).filter(i=>store=='all'||S.staff[i].store==store).sort((a,b)=>S.staff[a].name.localeCompare(S.staff[b].name)),on=ids.filter(i=>!S.staff[i].left),off=ids.filter(i=>S.staff[i].left);
+const card=id=>{const s=S.staff[id],w=week(id,today());return`<div class="card"><div><b>${esc(s.name)}</b><div class="soft">${esc([s.store?sname(s.store):'All stores',s.role,s.phone,s.start&&'since '+s.start,s.left&&'left '+s.left].filter(Boolean).join(', '))}</div>${s.trans||s.transM?`<div class="soft">Transport ${[s.trans&&yen(s.trans)+' each day',s.transM&&yen(s.transM)+' a month'].filter(Boolean).join(' + ')}</div>`:''}<div class="${s.max&&w>s.max*60?'red':'soft'}">Last 7 days: ${hm(w)}${s.max?' of '+s.max+'h limit':''}</div></div><div><div class="big num">${s.type=='monthly'?yen(s.salary)+'/month':yen(s.rate)+'/hour'}</div><button data-a="staff-${id}">Edit</button></div></div>`};
+return ids.length?`<section><div class="bar"><h2>Your team</h2><button class="main" data-a="staff-">Add person</button></div>${on.map(card).join('')}${off.length?`<details><summary>Left the team (${off.length})</summary>${off.map(card).join('')}</details>`:''}</section>`:
+`<div class="empty"><h2>Who works ${store=='all'?'with you':'here'}?</h2><p>Add each person once, with their main store and their hourly rate or monthly salary. Then choose them in the daily form and their pay adds up by itself.</p><button class="main" data-a="staff-">Add person</button></div>`},
+pay(){const ids=payees(month).filter(i=>store=='all'||S.staff[i].store==store);return`<section>${monthBar('Salary')}<p class="soft">Hourly pay includes 25% extra after 8 hours in a day (all stores together) and 25% extra from 22:00 to 5:00. Weekly overtime, holiday pay, tax and social insurance are not worked out here: put those amounts in the boxes.</p>
+${ids.map(id=>{const s=S.staff[id],t=pay(id,month),p=t.p,k=(f,l)=>`<label>${l}<input id="p-${f}-${id}" data-pay="${f}" data-id="${id}" inputmode="decimal" value="${p[f]||''}" placeholder="0"${p.paid?' disabled':''}></label>`;
+return`<div class="card"><div><b>${esc(s.name)}</b><div class="soft">${t.days} day${t.days==1?'':'s'}, ${hm(t.min)}${t.ot?', overtime '+hm(t.ot):''}${t.night?', night '+hm(t.night):''}</div><div class="soft">${s.type=='monthly'?'Salary':'Wages'} ${yen(t.wage)} + transport ${yen(t.trans)}</div></div><div><div class="big num">${yen(t.net)}</div><div class="soft">to pay</div></div>
+<div class="g">${k('extra','Bonus or extra ¥')}${k('advance','Already paid ¥')}${k('deduct','Tax and insurance ¥')}<button data-a="paid-${id}" style="align-self:end">${p.paid?'Paid ✓ (undo)':'Mark as paid'}</button></div></div>`}).join('')||'<p class="empty">No staff here for this month. Add people in the Staff tab.</p>'}</section>`},
+report(){const r=monthSum(month,store),n=+lastDay(month).slice(8),v=[...Array(n)].map((_,i)=>sum(keys(month+'-'+pad(i+1),store),k=>sales(S.days[k]))),mx=Math.max(...v),top=Math.max(r.sales,r.buys,r.staff,r.exp),us=usedStores(month);
+return`<section>${monthBar(store=='all'?'All stores':sname(store))}${dl?`<div class="bar"><div><button class="main" data-a="pdfmonth">Monthly PDF for accountant</button><button data-a="csv">Spreadsheet file (CSV)</button><button data-a="backup">Full backup</button></div></div>`:''}
+${mx?`<h3>Sales each day</h3><p class="soft">Best day: ${v.indexOf(mx)+1}, with ${yen(mx)}${r.guests?'. Average per guest: '+yen(r.gs/r.guests):''}</p><div class="cols" role="img" aria-label="Sales for each day of the month">${v.map((x,i)=>`<i title="${i+1}: ${yen(x)}" style="height:${x/mx*100}%"></i>`).join('')}</div><div class="ax">${v.map((_,i)=>`<span>${i%5?'':i+1}</span>`).join('')}</div>`:'<p class="empty">No sales saved for this month yet. Fill in the Today tab and they show here.</p>'}</section>
+${store=='all'?`<section><h2>Compare stores</h2>${us.map(s=>{const x=monthSum(month,s.id);return`<div class="card"><div><b>${esc(s.name)}</b><div class="soft">Costs ${yen(x.sales-x.left)}, left over ${yen(x.left)}</div></div><div class="big num">${yen(x.sales)}</div></div>`}).join('')}</section>`:''}
+<section><h2>Sales by type</h2>${types(month).map(t=>hbar(t.name,r.by[t.id]||0,top,r.sales)).join('')}</section>
+<section><h2>Where the money went</h2>${hbar('Ingredients bought',r.buys,top,r.sales,'r')}${hbar('Staff',r.staff,top,r.sales,'r')}${Object.entries(r.cat).sort((a,b)=>b[1]-a[1]).map(([k,x])=>hbar(nameOf('cats',k),x,top,r.sales,'r')).join('')}<p class="soft">Staff includes full monthly salaries, even part way through the month. It leaves out the employer's share of insurance.</p></section>
+<section><h2>Days with nothing entered</h2>${missing(month).filter((_,i)=>store=='all'||stores()[i].id==store).map(([a,b])=>`<p><b>${esc(a)}:</b> ${b}</p>`).join('')}</section>`},
+setup(){SD??=clone(C());const list=(k,t,h,b)=>`<section><div class="bar"><div><h2>${t}</h2></div><button data-a="new-${k}">${b}</button></div><p class="soft">${h}</p>${SD[k].map((x,i)=>`<div class="row su"><label>Name<input id="u-${k}-${i}" data-u="${k}.${i}.name" value="${esc(x.name)}"${x.off?' disabled':''}></label>${k=='extra'?`<label>What you write<select id="uk-${i}" data-u="${k}.${i}.kind">${opt(Object.entries(XK),x.kind)}</select></label>`:''}<button data-a="hide-${k}-${i}">${x.off?'Show again':'Hide'}</button></div>`).join('')}</section>`;
+return msec()+`<section><label>Company name (printed on PDFs)<input id="u-company" data-u="company" value="${esc(SD.company)}"></label></section>`+list('stores','Stores','Each store has its own daily form, stock and report.','Add store')+list('sales','Sales types','Every way money comes in. All of these add up to total sales.','Add sales type')+list('cats','Expense types','Used to group expenses in the reports.','Add expense type')+list('extra','My own lines','Anything else to write down each day, such as cash in the drawer or number of deliveries. These print on the PDFs but do not change sales or costs.','Add my own line')+'<p class="soft">Hiding a line keeps its old numbers in old reports.</p><section><h2>Bring in a backup</h2><p class="soft">Choose the file from Full backup in the Report tab. It adds its records here and replaces any with the same store and date, the same person or the same item.</p><label>Backup file<input id="bk" type="file" accept=".json,application/json"></label><p><button data-a="restore" style="margin-top:10px">Bring in this file</button></p></section>'}};
+
+let REC=[];
+const xf=()=>{XF??={store:store=='all'?stores()[0].id:store,date:today(),amt:'',what:'',cat:act_(C().cats)[0]?.id||'Other',edit:null};if(!C().stores.some(s=>s.id==XF.store&&!s.off))XF.store=stores()[0].id;return XF};
+const recent=st=>{const m={};for(const k of keys('',st).slice(-120))for(const e of S.days[k].exp||[]){const id=[e.what,e.cat,e.amt].join('|');m[id]={e,n:(m[id]?.n||0)+1,k}}return Object.values(m).sort((a,b)=>b.n-a.n||(a.k<b.k?1:-1)).slice(0,5).map(x=>x.e)};
+const norm=t=>String(t??'').normalize('NFKC').toLowerCase();
+const found=()=>keys(month,store).reverse().flatMap(k=>(S.days[k].exp||[]).map((e,i)=>({e,i,k}))).filter(({e,k})=>(!ftype||e.cat==ftype)&&norm(find).split(/\s+/).every(w=>norm([e.what,nameOf('cats',e.cat),sname(ks(k)),e.amt,yen(e.amt)].join(' ')).includes(w))).sort((a,b)=>kd(b.k).localeCompare(kd(a.k)));
+function elist(){const l=found(),t=sum(l,x=>x.e.amt),by=(f)=>{const m={};for(const x of l)m[f(x)]=(m[f(x)]||0)+(+x.e.amt||0);return Object.entries(m).sort((a,b)=>b[1]-a[1]).map(([n,v])=>hbar(n,v,t,t,'r')).join('')};
+ if(!l.length)return`<p class="empty">${find||ftype?'Nothing found. Try another word or type.':'No expenses for this month yet.'}</p>`;
+ return`<p class="tot num"><b>${yen(t)}</b> in ${l.length} expense${l.length==1?'':'s'}</p>${store=='all'?'<h3>By store</h3>'+by(x=>sname(ks(x.k))):''}<h3>By type</h3>${by(x=>nameOf('cats',x.e.cat))}
+ <div class="bar" style="margin-top:18px"><h3>Every expense</h3>${dl?'<button data-a="pdfexp">PDF of this list</button>':''}</div>${l.map(({e,i,k})=>`<div class="card"><div><b>${esc(e.what||nameOf('cats',e.cat))}</b><div class="soft">${kd(k)}, ${store=='all'?esc(sname(ks(k)))+', ':''}${esc(nameOf('cats',e.cat))}</div></div><div class="er"><span class="big num">${yen(e.amt)}</span><button data-a="eedit-${k}-${i}">Edit</button></div></div>`).join('')}<p class="soft" style="margin-top:12px">Ingredients and wages are not in this list. They are in Stock and Salary.</p>`}
+// one day's expense list changes in the saved record and in any unsaved draft of that day
+// expenses added on top of a manager's day stay beside it, so the manager can still send changes
+async function exchange(k,rm,ins){const side=SENT[k]&&(!RAW[k]||RAW[k].expOnly)&&!rm?.mg,d=side||!S.days[k]?{...blank(),...clone(RAW[k]||{}),expOnly:true}:clone(S.days[k]),fix=x=>{x.exp??=[];if(rm){const i=x.exp.findIndex(e=>JSON.stringify(e)==JSON.stringify(rm));if(i<0)return false;x.exp.splice(i,1,...(ins?[ins]:[]))}else x.exp.push(ins);return true};
+ if(!fix(d)){say('That expense was changed somewhere else. Open it again.');return false}if(!await put('days/'+k,d))return false;setDay(k,d);if(drafts[k])fix(drafts[k]);return true}
+async function esave(){if(saving)return;const f=XF,amt=num(f.amt);if(!amt){say('Write the amount first.');$('e-amt').focus();return}if(!f.date){say('Choose a date.');return}
+ const row={...(f.edit?.row||{}),what:f.what.trim(),cat:f.cat,amt},k=K(f.date,f.store),ed=f.edit;saving=true;$('esave').disabled=true;let good;
+ if(ed&&ed.k==k)good=await exchange(k,ed.row,row);else{good=await exchange(k,null,row);if(good&&ed&&!await exchange(ed.k,ed.row,null)){say('Saved in the new place, but the old one is still there. Delete it from the list.')}}
+ saving=false;if(good){gone=null;month=f.date.slice(0,7);XF={...f,amt:'',what:'',edit:null};if(ed)XF.date=today();say(ed?'Expense changed':'Added '+yen(amt)+' for '+sname(f.store))}document.activeElement?.blur?.();render()}
+function pdfExp(){const l=found().reverse(),t=sum(l,x=>x.e.amt),p=Pdf('Expenses',(store=='all'?'all stores':sname(store))+', '+month+(ftype?', '+nameOf('cats',ftype):'')+(find?', search: '+find:''));const g=(h,f)=>{const m={};for(const x of l)m[f(x)]=(m[f(x)]||0)+x.e.amt;p.h(h);p.table([[h.slice(3).replace(/^./,c=>c.toUpperCase()),3],['Amount',1,1]],Object.entries(m).map(([n,v])=>[n,yen(v)]),['Total',yen(t)])};
+ if(store=='all')g('By store',x=>sname(ks(x.k)));g('By type',x=>nameOf('cats',x.e.cat));p.h('Every expense');p.table([['Date',1.2],['Store',1.5],['Type',1.7],['What for',2.5],['Amount',1.2,1]],l.map(({e,k})=>[kd(k),sname(ks(k)),nameOf('cats',e.cat),e.what,yen(e.amt)]),['Total','','','',yen(t)]);p.p('Ingredients bought and wages are not in this list.');return p.done()}
+function figs(){let a;if(view=='setup'||view=='join')a=null;else if(role=='mgr'){const d=cur||blank();a=[['Sales',sales(d)],['Paid out',buys(d)+exps(d)],['Guests',d.guests||0,1]]}else if(view=='exp'){const e=m=>sum(keys(m,store),k=>exps(S.days[k])),[y,m]=month.split('-').map(Number);a=[['This working day',e(today())],['Chosen month',e(month)],['Month before',e(iso(new Date(y,m-2,1)).slice(0,7))]]}else if(view=='today'){const ds=cur?[cur]:keys(date).map(k=>S.days[k]),s=sum(ds,sales),c=sum(ds,buys)+sum(ds,exps)+hourly(date,store,!!cur);a=[['Sales',s],['Costs',c],['Left over',s-c]]}else{const r=monthSum(view=='stock'||view=='staff'?today().slice(0,7):month,store),L=levels(),I=Object.keys(L).filter(i=>store=='all'||istore(i)==store),pi=payees(month).filter(i=>store=='all'||S.staff[i].store==store).map(i=>pay(i,month));
+ a=view=='stock'?[['Items to reorder',I.filter(i=>low(i,L[i])).length,1],['Value on hand',sum(I,i=>Math.max(0,L[i].qty)*L[i].cost)],['Bought this month',r.buys]]:view=='staff'?[['Team',Object.values(S.staff).filter(s=>!s.left&&(store=='all'||s.store==store)).length,1],['Cost this month',r.staff],['Share of sales',r.sales?Math.round(r.staff/r.sales*100)+'%':'–',1]]:view=='pay'?[['Total to pay',sum(pi,x=>x.net)],['Paid',sum(pi.filter(x=>x.p.paid),x=>x.net)],['Not paid yet',sum(pi.filter(x=>!x.p.paid),x=>x.net)]]:[['Sales',r.sales],['Costs',r.sales-r.left],['Left over',r.left]]}
+ $('figs').hidden=!a;if(a)$('figs').innerHTML=a.map(([l,v,raw])=>`<div><span>${l}</span><b>${raw?v:yen(v)}</b></div>`).join('')}
+function live(){if(view=='today'&&cur&&drafts[K(date,store)])drafts[K(date,store)]=cur;figs();const key=K(date,store),form=view=='today'&&cur;if(form){const g=dayPay(date,true),L=levels(true);cur.shifts.forEach((r,i)=>{const e=$('so-'+i),s=S.staff[r.id],w=work(r);if(!e)return;const wk=s?week(r.id,date):0,over=s?.max&&wk>s.max*60;e.className='out'+(over?' red':'');
+  e.textContent=!s?'':!w.min||!g[r.id]?'Enter start and finish':hm(w.min)+' worked'+(role=='mgr'?'':s.type=='monthly'?', monthly salary':', day total '+yen(g[r.id].wage+g[r.id].trans)+(g[r.id].trans?' with transport':''))+(over?`. ${hm(wk)} in 7 days, over the ${s.max}h limit`:'')});
+  cur.stock.forEach((r,i)=>{const e=$('to-'+i),s=S.items[r.id];if(e)e.textContent=role=='mgr'?s?.unit||'':s?'Stock now: '+q(L[r.id].qty)+' '+(s.unit||''):''})}
+ const set=view=='setup',ch=set&&SD&&JSON.stringify(SD)!=JSON.stringify(C());$('savebar').hidden=!form&&!set;$('undo').hidden=set?!ch:!drafts[key];$('save').textContent=set?'Save setup':role=='mgr'?'Send to owner':'Save day';$('save').disabled=!ready()||saving||(set?!ch:!drafts[key]);
+ $('daypdf').hidden=role!='owner'||!form||!dl||!S.days[key]||!!drafts[key];
+ const others=Object.keys(drafts).filter(d=>d!=key).map(k=>sname(ks(k))+' '+kd(k));$('dirty').textContent=set?(ch?'Not saved yet':''):(drafts[key]?'Not saved yet':S.days[key]?(role=='mgr'?'Sent '+hhmm(S.days[key].sent):entered(S.days[key])?'Saved':'Only expenses entered'):role=='mgr'?'Not sent yet':'Nothing entered')+(others.length?'. Also not saved: '+others.join(', '):'')}
+function render(){stale=false;const m=role!='owner';$('nav').hidden=m;if(!role){$('main').innerHTML='<p class="empty">Opening your page…</p>';$('figs').hidden=$('savebar').hidden=$('store').parentNode.hidden=true;return}
+ if(m){view=cfg?.store?'today':'join';if(cfg?.store)store=cfg.store;$('title').textContent=cfg?.store?sname(store):'Restaurant daily book'}
+ if(store!='all'&&!C().stores.some(s=>s.id==store&&!s.off))store='all';
+ $('store').innerHTML=opt([['all','All stores'],...stores().map(s=>[s.id,s.name])],store);$('store').parentNode.hidden=m||view=='setup';
+ $('nav').innerHTML=Object.entries(TABS).map(([k,t])=>`<button data-v="${k}"${k==view?' aria-current="page"':''}>${t}</button>`).join('');$('main').innerHTML=V[view]();live()}
+const typing=()=>$('main').contains(document.activeElement)&&/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+// never redraw between a press and its click, or the tap would be lost
+let press=0;const busy=()=>typing()||Date.now()<press;
+const refresh=()=>{if(busy()){stale=true;live()}else render()};
+document.addEventListener('pointerdown',()=>press=Infinity,true);
+for(const n of['pointerup','pointercancel'])document.addEventListener(n,()=>{press=Date.now()+350;setTimeout(()=>{if(stale&&!busy())render()},400)},true);
+document.addEventListener('focusout',()=>setTimeout(()=>{if(stale&&!busy())render()},400));
+const say=t=>$('status').textContent=t;
+const why=e=>e?.code=='quota_exceeded'?'Storage is full. Download a backup, then make space in Supabase.':e?.code=='invalid_argument'?'You do not have permission to save here.':'Could not save. Check your internet and try again.';
+async function put(path,data){if(!ready()){say('Not connected yet, so nothing was saved.');return false}say('Saving…');try{await db.doc(role=='mgr'?'mgr/'+uid+'/days/'+kd(path.slice(5)):path).set(data);say('Saved');return true}catch(e){say(why(e));return false}}
+
+/* daily form and setup */
+const setU=t=>{const ps=t.dataset.u.split('.'),l=ps.pop();let x=SD;for(const p of ps)x=x[p];x[l]=t.value;live()};
+$('main').addEventListener('input',e=>{const t=e.target;if(t.dataset.u){setU(t);return}if(t.dataset.e){xf()[t.dataset.e]=t.value;return}if(t.id=='e-find'){find=t.value;$('elist').innerHTML=elist();return}const p=t.dataset.p;if(!p)return;const ps=p.split('.'),last=ps.pop();let x=cur;for(const k of ps)x=x[k];x[last]='n'in t.dataset?num(t.value):t.value;drafts[K(date,store)]=cur;
+ if(ps[0]=='shifts'&&last=='id'){const s=S.staff[x.id];x.rate=s&&s.type!='monthly'?+s.rate||0:0;x.trans=+s?.trans||0}live()});
+$('main').addEventListener('change',e=>{const t=e.target;if(t.id=='date'&&t.value){date=t.value;t.blur();render()}else if(t.id=='e-type'){ftype=t.value;$('elist').innerHTML=elist()}else if(t.id=='month'&&t.value){month=t.value;t.blur();render()}else if(/^stock\.\d+\.kind$/.test(t.dataset.p||'')){if(t.value!='in')cur.stock[t.dataset.p.split('.')[1]].cost=0;render()}
+ else if(t.dataset.pay){const k=month+'_'+t.dataset.id,p={...(S.pay[k]||{}),[t.dataset.pay]:num(t.value)};S.pay[k]=p;put('pay/'+k,p);stale=true;live()}});
+$('store').onchange=e=>{store=e.target.value;if(store!='all'&&XF&&!XF.edit)XF.store=store;render()};
+$('main').addEventListener('submit',e=>{e.preventDefault();if(e.target.id=='ef')esave();if(e.target.id=='jf')join()});
+const NEW={shifts:()=>({id:'',in:'',out:'',brk:0,rate:0,trans:0}),stock:()=>({id:'',kind:'in',qty:0,cost:0}),exp:()=>({what:'',cat:act_(C().cats)[0]?.id||'Other',amt:0})};
+$('undo').onclick=()=>{if(view=='setup')SD=null;else{delete drafts[K(date,store)];cur=null}render()};
+$('save').onclick=async()=>{
+ if(view=='setup'){const c=clone(SD);for(const k of['stores','sales','cats','extra'])c[k]=c[k].map(x=>({...x,name:x.name.trim()})).filter(x=>x.name);if(!act_(c.stores).length||!act_(c.sales).length){say('Keep at least one store and one sales type.');return}saving=true;live();const good=await put('setup/main',c);saving=false;if(good){S.setup.main=c;SD=null}refresh();return}
+ const d=K(date,store),c=clone(cur);
+ if(c.shifts.some(r=>r.id&&!work(r).min)||c.shifts.some(r=>!r.id&&(r.in||r.out))){say('Check staff hours: a name, start or finish is missing.');return}
+ if(c.stock.some(r=>!r.id&&(r.qty||r.cost))){say('Check stock: choose an item for each line.');return}
+ c.shifts=c.shifts.filter(r=>r.id);c.stock=c.stock.filter(r=>r.id&&(r.qty||r.cost||r.kind=='count'));c.exp=c.exp.filter(r=>r.what||r.amt);
+ delete c.expOnly;if(role=='mgr')c.sent=new Date().toISOString();const before=JSON.stringify(drafts[d]);saving=true;live();const good=await put('days/'+d,c);saving=false;if(good){setDay(d,c);if(role=='mgr')say('Sent to the owner');if(JSON.stringify(drafts[d])==before)delete drafts[d]}refresh()};
+
+/* staff and item dialogs */
+function open(kind,id,vals){D={kind,id:id||''};const st=kind=='staff',col=st?'staff':'items',old=S[col][id],s=vals||old||{store:store=='all'?(st?'':stores()[0].id):store},f=(k,l,n)=>`<label>${l}<input id="d-${k}" name="${k}" ${n?'data-n inputmode="decimal"':''} value="${esc(s[k]||'')}"></label>`,
+ so=[...(st?[['','Works in all stores']]:id?[]:[['*','All stores (same amount in each)']]),...stores().map(x=>[x.id,x.name])];
+ $('dlg').innerHTML=`<form id="df"><h2 id="dt">${st?(id?'Edit person':'Add person'):(id?'Edit item':'Add item')}</h2><div class="g">${f('name',st?'Name':'Item name')}${!st&&id?'':`<label>${st?'Main store':'Store'}<select id="d-store" name="store">${opt(so,s.store||'')}</select></label>`}${st?f('role','Job (cook, hall…)')+f('phone','Phone')+`<label>Start date<input id="d-start" name="start" type="date" value="${esc(s.start||'')}"></label><label>Paid by<select id="d-type" name="type"><option value="hourly">Hour</option><option value="monthly"${s.type=='monthly'?' selected':''}>Month</option></select></label>`+f('rate','Hourly rate ¥',1)+f('salary','Monthly salary ¥',1)+f('trans','Transport for each day worked ¥',1)+f('transM','Transport for the whole month ¥',1)+f('max','Weekly hour limit (optional)',1):f('unit','Unit (kg, L, pack…)')+f('start',id?'Quantity at the very start':'How much you have now',1)+f('low','Tell me to reorder at',1)}</div>
+ ${st&&id?'<label style="display:flex;gap:10px;align-items:center;margin-bottom:14px"><input id="d-apply" name="apply" type="checkbox" style="width:24px;min-height:24px;margin:0"> Use this rate for hours already saved this month too</label>':''}${st?'<p class="soft" style="margin-bottom:8px">Fill in only one transport box, unless you pay both.</p>':''}<p class="red" id="de"></p>
+ <div class="bar"><div>${id?`<button type="button" id="doff">${st?(old?.left?'Back on the team':'Left the team'):(old?.off?'Use again':'Stop using')}</button>`:''}</div><div><button type="button" id="dx">Cancel</button><button class="main" id="dsave">Save</button></div></div></form>`;
+ const vis=()=>{if(st){const m=$('d-type').value=='monthly';$('d-rate').parentNode.hidden=m;$('d-salary').parentNode.hidden=!m}};vis();
+ $('df').onchange=vis;$('dx').onclick=()=>$('dlg').close();
+ const save=async toggle=>{const v={...(old||{})};for(const e of $('df').elements)if(e.name&&e.name!='apply')v[e.name]='n'in e.dataset?num(e.value):e.value.trim();
+  if(!v.name){$('de').textContent='Please enter a name.';return}if(st&&old&&['rate','trans','type'].some(k=>(old[k]||'')!=(v[k]||''))){const to=$('d-apply')?.checked?add(today().slice(0,7)+'-01',-1):add(today(),-1);v.old=[...(old.old||[]),{to:'9999',rate:old.rate||0,trans:old.trans||0,type:old.type||'hourly'}].map(x=>x.to>to?{...x,to}:x)}
+  if(toggle){if(st)v.left=v.left?'':today();else v.off=!v.off}
+  const list=v.store=='*'?stores().map(x=>({...v,store:x.id})):[v],apply=$('d-apply')?.checked;let nid;$('dsave').disabled=true;
+  for(const w of list){nid=id||newId();if(!await put(col+'/'+nid,w)){$('de').textContent=$('status').textContent;$('dsave').disabled=false;return}S[col][nid]=w}
+  if(apply){const fix=x=>{let c=0;for(const r of x.shifts||[])if(r.id==nid){r.rate=v.type=='monthly'?0:v.rate;r.trans=v.trans;c=1}return c},m=today().slice(0,7);for(const k of keys(m,'all',RAW)){const x=clone(RAW[k]);if(fix(x)&&await put('days/'+k,x))setDay(k,x)}for(const k in drafts)if(k.startsWith(m))fix(drafts[k])}
+  merge();$('dlg').close();render()};
+ $('df').onsubmit=e=>{e.preventDefault();save()};if(id)$('doff').onclick=()=>save(true);if(!$('dlg').open)$('dlg').showModal()}
+$('dlg').addEventListener('close',()=>D=null);
+
+/* PDF: pages are drawn on a canvas, so names in any language print correctly */
+function Pdf(title,sub){const W=595,H=842,M=40,Z=2.6,F='Mukta,"Hiragino Sans","Noto Sans JP","Noto Sans Devanagari",sans-serif',cv=document.createElement('canvas');cv.width=Math.round(W*Z);cv.height=Math.round(H*Z);const c=cv.getContext('2d'),imgs=[];let y=0,n=0;
+ const font=(s,b)=>c.font=(b?'700 ':'400 ')+s+'px '+F;
+ const end=()=>{if(n)imgs.push(Uint8Array.from(atob(cv.toDataURL('image/jpeg',.88).split(',')[1]),x=>x.charCodeAt()))};
+ const page=()=>{end();n++;c.setTransform(Z,0,0,Z,0,0);c.fillStyle='#fff';c.fillRect(0,0,W,H);c.fillStyle='#555';font(8);c.textAlign='left';c.fillText((C().company?C().company+', ':'')+title+', '+sub,M,H-22);c.textAlign='right';c.fillText('Page '+n,W-M,H-22);c.fillStyle='#111';y=M};
+ const wrap=(t,w)=>{const out=[];let l='';for(const ch of String(t??'')){if(ch=='\n'){out.push(l);l='';continue}if(l&&c.measureText(l+ch).width>w){const i=l.lastIndexOf(' ');if(i>0&&ch!=' '){out.push(l.slice(0,i));l=l.slice(i+1)+ch}else{out.push(l);l=ch==' '?'':ch}}else l+=ch}out.push(l);return out};
+ const need=h=>{if(y+h>H-44)page()};
+ const api={h(t){need(90);y+=12;font(13,1);c.textAlign='left';c.fillText(t,M,y+10);y+=20},p(t){font(9);for(const l of wrap(t,W-2*M)){need(13);font(9);c.textAlign='left';c.fillText(l,M,y+9);y+=13}y+=3},page,
+ table(cols,rows,foot,s=9){const T=sum(cols,x=>x[1]),ws=cols.map(x=>x[1]/T*(W-2*M));
+  const line=(cells,b,bg)=>{font(s,b);const ls=cells.map((t,i)=>wrap(t,ws[i]-8)),h=Math.max(...ls.map(l=>l.length))*(s+3)+6;if(y+h>H-44){page();if(!bg)line(cols.map(x=>x[0]),1,1);font(s,b)}if(bg){c.fillStyle='#ececec';c.fillRect(M,y,W-2*M,h);c.fillStyle='#111'}let x=M;ls.forEach((l,i)=>{const r=cols[i][2];c.textAlign=r?'right':'left';l.forEach((t,j)=>c.fillText(t,r?x+ws[i]-4:x+4,y+s+3+j*(s+3)));x+=ws[i]});y+=h;c.fillStyle='#bbb';c.fillRect(M,y-.5,W-2*M,.5);c.fillStyle='#111'};
+  need(50);line(cols.map(x=>x[0]),1,1);if(!rows.length)line(cols.map((_,i)=>i?'':'None'));rows.forEach(r=>line(r));if(foot)line(foot,1);y+=8},
+ done(){end();const e=new TextEncoder,parts=[],off=[];let len=0;const w=x=>{x=typeof x=='string'?e.encode(x):x;parts.push(x);len+=x.length},ob=(i,...b)=>{off[i]=len;w(i+' 0 obj\n');b.forEach(w);w('\nendobj\n')};
+  w('%PDF-1.4\n');ob(1,'<</Type/Catalog/Pages 2 0 R>>');ob(2,`<</Type/Pages/Count ${imgs.length}/Kids[${imgs.map((_,i)=>3+i*3+' 0 R').join(' ')}]>>`);
+  imgs.forEach((g,i)=>{const b=3+i*3,s=`q ${W} 0 0 ${H} 0 0 cm /I Do Q`;ob(b,`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W} ${H}]/Resources<</XObject<</I ${b+2} 0 R>>>>/Contents ${b+1} 0 R>>`);ob(b+1,`<</Length ${s.length}>>stream\n${s}\nendstream`);ob(b+2,`<</Type/XObject/Subtype/Image/Width ${cv.width}/Height ${cv.height}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${g.length}>>stream\n`,g,'\nendstream')});
+  const x=len;w(`xref\n0 ${off.length}\n0000000000 65535 f \n`+off.slice(1).map(v=>String(v).padStart(10,'0')+' 00000 n \n').join('')+`trailer<</Size ${off.length}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`);return new Blob(parts,{type:'application/pdf'})}};
+ page();font(20,1);c.textAlign='left';for(const l of wrap(C().company||title,W-2*M)){c.fillText(l,M,y+18);y+=25}font(11);c.fillText((C().company?title+', ':'')+sub,M,y+10);y+=16;font(8);c.fillStyle='#555';c.fillText('Made on '+iso(new Date())+' from the daily records. Amounts are as entered.',M,y+9);c.fillStyle='#111';y+=16;return api}
+const R=1,money=['Sales','Ingredients','Expenses','Staff','Left over'].map(t=>[t,1.3,R]);
+function pdfDay(){const st=store=='all'?usedStores(date).filter(s=>S.days[K(date,s.id)]||!s.off):[C().stores.find(s=>s.id==store)],p=Pdf('Daily report',(store=='all'?'all stores':st[0].name)+', '+date);
+ const a=st.map(s=>{const d=S.days[K(date,s.id)]||blank(),h=hourly(date,s.id),v=[sales(d),buys(d),exps(d),h];return[...v,v[0]-v[1]-v[2]-v[3]]});
+ p.table([['Store',2],...money],st.map((s,i)=>[s.name+(entered(S.days[K(date,s.id)])?'':S.days[K(date,s.id)]?' (only expenses entered)':' (nothing entered)'),...a[i].map(yen)]),a.length>1?['Total',...a[0].map((_,j)=>yen(sum(a,r=>r[j])))]:null);p.p('Staff is hourly wages and transport for the day. Monthly salaries are in the monthly report.');
+ st.forEach((s,i)=>{const d=S.days[K(date,s.id)];if(!d)return;const g=dayPay(date);p.h(s.name+': sales');p.table([['Type',3],['Amount',1,R]],lines('sales',x=>d.sales[x]).map(t=>[t.name,yen(d.sales[t.id]||0)]),['Total'+(d.guests?', '+d.guests+' guests':''),yen(sales(d))]);
+  p.h(s.name+': expenses');p.table([['What for',3],['Type',2],['Amount',1.2,R]],(d.exp||[]).map(e=>[e.what,nameOf('cats',e.cat),yen(e.amt)]),['Total','',yen(exps(d))]);
+  const b=(d.stock||[]).filter(r=>r.kind=='in');p.h(s.name+': ingredients bought');p.table([['Item',3],['Quantity',1.2,R],['Paid',1.2,R]],b.map(r=>[S.items[r.id]?.name,q(r.qty)+' '+(S.items[r.id]?.unit||''),yen(r.cost)]),['Total','',yen(buys(d))]);
+  p.h(s.name+': staff');p.table([['Name',3],['Start',1],['Finish',1],['Break',1,R],['Worked',1,R]],(d.shifts||[]).map(r=>[S.staff[r.id]?.name,r.in,r.out,(r.brk||0)+' min',hm(work(r).min)]),['Wages and transport','','','',yen(a[i][3])]);
+  const x=C().extra.filter(t=>d.x?.[t.id]);if(x.length){p.h(s.name+': other lines');p.table([['Line',2],['Value',2]],x.map(t=>[t.name,t.kind=='yen'?yen(d.x[t.id]):String(d.x[t.id])]))}if(d.note){p.h(s.name+': note');p.p(d.note)}});return p.done()}
+function pdfMonth(){const all=store=='all',st=all?usedStores(month):[C().stores.find(s=>s.id==store)],p=Pdf('Monthly report',(all?'all stores':st[0].name)+', '+month),sm=st.map(s=>monthSum(month,s.id)),T=all?monthSum(month,'all'):sm[0],row=r=>[r.sales,r.buys,r.exp,r.staff,r.left].map(yen),un=T.staff-sum(sm,r=>r.staff);
+ const rs=st.map((s,i)=>[s.name,...row(sm[i])]);if(all&&Math.abs(un)>=2)rs.push(['Staff not linked to one store','','','',yen(un),yen(-un)]);p.table([['Store',2],...money],rs,all?['Total',...row(T)]:null);
+ const grid=(h,ls,f)=>{p.h(h);for(let i=0;i<st.length;i+=5){const g=st.slice(i,i+5),e=i+5>=st.length&&all;p.table([['Type',2],...g.map(s=>[s.name,1.2,R]),...(e?[['Total',1.2,R]]:[])],ls.map(([k,n])=>[n,...g.map((_,j)=>yen(f(sm[i+j])[k]||0)),...(e?[yen(f(T)[k]||0)]:[])]),['Total',...g.map((_,j)=>yen(sum(Object.values(f(sm[i+j])),v=>v))),...(e?[yen(sum(Object.values(f(T)),v=>v))]:[])])}};
+ grid('Sales by type',types(month).map(t=>[t.id,t.name]),r=>r.by);grid('Expenses by type',Object.keys(T.cat).map(k=>[k,nameOf('cats',k)]),r=>r.cat);
+ const ty=types(month);st.forEach((s,n)=>{const k=keys(month,s.id);p.h('Sales each day: '+s.name);for(let i=0;i<ty.length;i+=7){const g=ty.slice(i,i+7),e=i+7>=ty.length;p.table([['Date',1.2],...g.map(t=>[t.name,1,R]),...(e?[['Total',1.1,R]]:[])],k.map(x=>[kd(x),...g.map(t=>yen(S.days[x].sales?.[t.id]||0)),...(e?[yen(sales(S.days[x]))]:[])]),['Total',...g.map(t=>yen(sm[n].by[t.id]||0)),...(e?[yen(sm[n].sales)]:[])],8)}});
+ const ks_=keys(month,store),fl=(f)=>ks_.flatMap(k=>f(S.days[k],kd(k),sname(ks(k))));
+ p.h('Every expense');p.table([['Date',1.2],['Store',1.5],['Type',1.7],['What for',2.5],['Amount',1.2,R]],fl((d,a,b)=>(d.exp||[]).map(e=>[a,b,nameOf('cats',e.cat),e.what,yen(e.amt)])),['Total','','','',yen(T.exp)],8);
+ p.h('Ingredients bought');p.table([['Date',1.2],['Store',1.5],['Item',3],['Quantity',1.2,R],['Paid',1.2,R]],fl((d,a,b)=>(d.stock||[]).filter(r=>r.kind=='in').map(r=>[a,b,S.items[r.id]?.name,q(r.qty)+' '+(S.items[r.id]?.unit||''),yen(r.cost)])),['Total','','','',yen(T.buys)],8);
+ const L=levels(false,lastDay(month)),I=Object.keys(S.items).filter(i=>(all||istore(i)==store)&&(!S.items[i].off||L[i].qty)).sort((a,b)=>istore(a).localeCompare(istore(b))||S.items[a].name.localeCompare(S.items[b].name));
+ p.h(lastDay(month)<today()?'Stock at the end of the month':'Stock now');p.table([['Store',1.5],['Item',3],['Quantity',1.2,R],['Last price',1.2,R],['Value',1.2,R]],I.map(i=>[sname(istore(i)),S.items[i].name,q(L[i].qty)+' '+(S.items[i].unit||''),L[i].cost?yen(L[i].cost):'not known',yen(Math.max(0,L[i].qty)*L[i].cost)]),['Total','','','',yen(sum(I,i=>Math.max(0,L[i].qty)*L[i].cost))],8);p.p('Stock value is an estimate from the last price paid.');
+ if(all){const P=payees(month).map(i=>[S.staff[i].name,pay(i,month)]);p.h('Salary');p.table([['Name',2],['Days',.6,R],['Hours',.9,R],['Wages',1.2,R],['Transport',1.1,R],['Extra',1,R],['Tax and insurance',1.1,R],['Already paid',1.1,R],['To pay',1.2,R]],P.map(([n,t])=>[n,String(t.days),hm(t.min),yen(t.wage),yen(t.trans),yen(t.p.extra||0),yen(t.p.deduct||0),yen(t.p.advance||0),yen(t.net)+(t.p.paid?' (paid)':'')]),['Total','','',...['wage','trans'].map(k=>yen(sum(P,x=>x[1][k]))),...['extra','deduct','advance'].map(k=>yen(sum(P,x=>x[1].p[k]))),yen(sum(P,x=>x[1].net))],8)}else p.p('The salary list is in the report for all stores.');
+ const X=fl((d,a,b)=>[...C().extra.filter(t=>d.x?.[t.id]).map(t=>[a,b,t.name,t.kind=='yen'?yen(d.x[t.id]):String(d.x[t.id])]),...(d.note?[[a,b,'Note',d.note]]:[])]);if(X.length){p.h('Other lines and notes');p.table([['Date',1.2],['Store',1.5],['Line',2],['Value',3]],X,null,8);const t=C().extra.filter(t=>T.x[t.id]);if(t.length)p.table([['Month total',3],['Amount',1,R]],t.map(t=>[t.name,t.kind=='yen'?yen(T.x[t.id]):String(q(T.x[t.id]))]),null,8)}
+ p.h('Days with nothing entered');p.table([['Store',1.5],['Days of the month',5]],missing(month).filter((_,i)=>all||stores()[i].id==store),null,8);return p.done()}
+
+/* downloads */
+const csv=rows=>'\ufeff'+rows.map(r=>r.map(c=>{c=typeof c=='number'?String(q(c)):String(c??'').replace(/^[=+\-@\t]/,"'$&");return/[",\n]/.test(c)?'"'+c.replace(/"/g,'""')+'"':c}).join(',')).join('\r\n');
+async function file(filename,data){try{await dl.save({filename,data});say('File ready')}catch(e){say(e?.code=='declined'?'Download was cancelled':e?.code=='host_unavailable'?'This app cannot save files. Open this page in a browser.':'Could not make the file. Try again.')}}
+const drafty=f=>Object.keys(drafts).some(k=>k.startsWith(f)&&(store=='all'||ks(k)==store));
+async function join(){const name=$('j-name').value.trim();if(!name){say('Please write your name.');return}say('Sending…');try{await db.doc('mgr/'+uid).set({name});REQ.me={name};say('Sent');document.activeElement?.blur?.();render()}catch(e){say(e?.code=='invalid_argument'?'You cannot write here yet. Please tell the owner.':why(e))}}
+async function setMgr(id,m){if(await put('mgrs/'+id,m)){S.mgrs[id]=m;watch();merge();later()}}
+const FILES=['pdfday','pdfmonth','pdfexp','csv','backup'];
+async function act(a){if(FILES.includes(a)&&!mready()){say('The managers’ numbers are still loading. Try again in a moment.');return}
+const[k,x,i]=[a.split('-')[0],a.split('-').slice(1).join('-'),+a.split('-')[2]],col=x.split('-')[0];
+ const mv=n=>{const[y,m]=month.split('-').map(Number);month=iso(new Date(y,m-1+n,1)).slice(0,7)},key=K(date,store);
+ if(k=='day')date=x;
+ else if(k=='mallow'){const st=$('ms-'+x).value;if(!st){say('Choose a store first.');return}const m=clone(S.mgrs[x]||{name:String(REQ[x]?.name||'No name').slice(0,60),spans:[]});m.spans=(m.spans||[]).filter(p=>Object.keys(MD[x]||{}).some(d=>p.from<=d&&d<=p.to));const last=m.spans.map(p=>p.to).sort().pop(),w=today();m.spans.push({store:st,from:last&&last>=w?add(last,1):w});await setMgr(x,m)}
+ else if(k=='mno')await setMgr(x,{name:String(REQ[x]?.name||'No name').slice(0,60),spans:[]});
+ else if(k=='mstop'){const m=clone(S.mgrs[x]);act1(m).to=today();await setMgr(x,m)}
+ else if(k=='usem'){const d=clone(SENT[x]);d.exp.push(...(RAW[x].exp||[]).filter(e=>!e.mg));if(await put('days/'+x,d)){delete drafts[x];setDay(x,d)}}
+ else if(k=='keepm'){const d={...clone(RAW[x]),mv:SENT[x].mv,by:''};if(await put('days/'+x,d)){delete drafts[x];setDay(x,d)}}
+ else if(k=='pd'||k=='nd')date=add(date,k=='pd'?-1:1);else if(k=='pm'||k=='nm')mv(k=='pm'?-1:1);else if(k=='go')store=x;
+ else if(k=='add'){cur[x].push(NEW[x]());drafts[key]=cur}else if(k=='del'){cur[col].splice(i,1);drafts[key]=cur}
+ else if(k=='new'){SD[x].push({id:newId(),name:'',...(x=='extra'?{kind:'yen'}:{})});render();$('u-'+x+'-'+(SD[x].length-1)).focus();return}
+ else if(k=='hide'){const it=SD[col][i];if(!it.name||!C()[col].some(y=>y.id==it.id))SD[col].splice(i,1);else if(it.off)delete it.off;else it.off=true}
+ else if(k=='copy'){const p=keys('',store).filter(d=>kd(d)<date&&S.days[d].shifts?.length).pop();if(!p){say('No earlier day with staff hours yet.');return}cur.shifts=S.days[p].shifts.filter(r=>S.staff[r.id]&&!S.staff[r.id].left).map(r=>({...r,rate:S.staff[r.id].type=='monthly'?0:+S.staff[r.id].rate||0,trans:+S.staff[r.id].trans||0}));drafts[key]=cur}
+ else if(k=='ecat')xf().cat=C().cats[+x].id;else if(k=='erec'){const e=REC[+x];Object.assign(xf(),{what:e.what,cat:e.cat,amt:String(e.amt)})}
+ else if(k=='eedit'){const p=x.lastIndexOf('-'),dk=x.slice(0,p),row=clone(S.days[dk].exp[+x.slice(p+1)]);gone=null;XF={store:ks(dk),date:kd(dk),amt:String(row.amt),what:row.what,cat:row.cat,edit:{k:dk,row}};render();$('ef').scrollIntoView();return}
+ else if(k=='ecancel')XF=null;else if(k=='edelete'){const ed=XF.edit;if(!await exchange(ed.k,ed.row,null))return;gone=ed;XF=null;say('Expense deleted')}else if(k=='eback'){if(await exchange(gone.k,null,gone.row))gone=null}
+ else if(k=='pdfexp'){await file('expenses-'+month+(store=='all'?'-all-stores':'-'+sname(store).replace(/[^\p{L}\p{N}]+/gu,'-'))+'.pdf',pdfExp());return}
+ else if(k=='restore'){const f=$('bk').files[0];if(!f){say('Choose the backup file first.');return}say('Bringing in your records…');try{const j=JSON.parse(await f.text());if(!j.staff||!j.days)throw 0;const n=await window.BOOK.restore(j);SD=null;say(n+' records brought in')}catch(e){say(e?.message=='empty'?'This backup has no records in it.':'Could not bring in this file. Check that it is the full backup and try again.');return}}
+ else if(k=='item'||k=='staff'){open(k,x);return}
+ else if(k=='paid'){const pk=month+'_'+x,t=pay(x,month),{p,...snap}=t,n={...p,paid:!p.paid};if(n.paid)n.snap=snap;else delete n.snap;if(await put('pay/'+pk,n))S.pay[pk]=n}
+ else if(k=='pdfday'||k=='pdfmonth'){const day=k=='pdfday';if(drafty(day?date:month)){say('Save your changes first, then make the PDF.');return}const f=(day?'daily-'+date:'monthly-'+month)+(store=='all'?'-all-stores':'-'+sname(store).replace(/[^\p{L}\p{N}]+/gu,'-'))+'.pdf';await file(f,day?pdfDay():pdfMonth());return}
+ else if(k=='csv'){const ty=types(month),ex=C().extra;await file('restaurant-'+month+'.csv',csv([['Date','Store',...ty.map(t=>t.name),'Total sales','Guests','Ingredients','Expenses','Hourly wages and transport',...ex.map(t=>t.name),'Note'],...keys(month,store).map(d=>{const v=S.days[d];return[kd(d),sname(ks(d)),...ty.map(t=>+v.sales?.[t.id]||0),sales(v),+v.guests||0,buys(v),exps(v),hourly(kd(d),ks(d)),...ex.map(t=>v.x?.[t.id]??''),v.note]})]));return}
+ else if(k=='backup'){await file('restaurant-backup-'+today()+'.json',JSON.stringify(S,null,1));return}
+ render()}
+$('daypdf').onclick=()=>act('pdfday');
+document.addEventListener('click',e=>{const v=e.target.closest('[data-v]'),b=e.target.closest('main [data-a]');if(v){if(role=='owner'){view=v.dataset.v;render()}}else if(b)act(b.dataset.a)});
+
+function start(h){if(h?.drafts&&!h.view)drafts=h.drafts;if(h?.view){view=h.view;date=h.date;month=h.month;drafts=h.drafts||{};store=h.store||'s1';SD=h.SD||null;XF=h.XF||null}render();if(h?.D)open(h.D.kind,h.D.id,h.D.vals)}
+const hot=window.claude?.hot;
+hot?.snapshot?.(()=>{let d=null;if(D&&$('df')){const vals={};for(const e of $('df').elements)if(e.name&&e.name!='apply')vals[e.name]=e.value;d={...D,vals}}return{view,date,month,drafts,store,SD,XF,D:d}});
+if(hot?.ready)hot.ready(start);else start(hot?.data);
+// follow each allowed manager's days, once per manager
+const seen={};
+function watch(){for(const id in S.mgrs)if(S.mgrs[id].spans?.length&&!seen[id]){seen[id]=1;db.collection('mgr/'+id+'/days').onSnapshot(s=>{MD[id]=Object.fromEntries(s.docs.map(d=>[d.id,d.data()]));if(!s.metadata.fromCache)MOK[id]=true;merge();refresh()},()=>say('Could not load numbers from '+S.mgrs[id].name+'. Close and open this page again.'))}}
+(async()=>{
+ const t=setTimeout(()=>{if(!ready())say('Your records are slow to load. Check your internet.')},10000);
+ window.claude?.use?.('downloads').then(d=>{dl=d;refresh()}).catch(()=>{});
+ let user=null;try{[db,user]=await Promise.all([window.claude?.use('db'),window.claude?.use('user')])}catch{}
+ if(!db||!user){clearTimeout(t);say('Could not log in.');$('main').innerHTML='<p class="empty">Please log in again.</p>';return}
+ uid=await user.id();const own=await user.isOwner();
+ const dead=()=>{failed=true;clearTimeout(t);say('Connection lost. Close and open this page again.');live()},got=()=>{if(ready()&&!got.d){got.d=1;clearTimeout(t);say('Ready')}merge();refresh()};
+ if(!own){if(!uid){clearTimeout(t);say('');$('main').innerHTML='<p class="empty">This login cannot send numbers. Please tell the owner.</p>';return}
+  role='mgr';MD.me={};const p='mgr/'+uid;db.doc(p).onSnapshot(s=>{REQ.me=s.exists?s.data():null;refresh()},dead);
+  db.doc(p+'/box/config').onSnapshot(s=>{let c=null;try{c=s.exists?JSON.parse(s.data().j):null}catch{}cfg=c;if(c?.setup){S.setup.main=c.setup;S.staff=c.staff;S.items=c.items}if(!s.metadata.fromCache)ok.cfg=true;got()},dead);
+  db.collection(p+'/days').onSnapshot(s=>{MD.me=Object.fromEntries(s.docs.map(d=>[d.id,d.data()]));if(!s.metadata.fromCache)ok.days=true;got()},dead);return}
+ role='owner';render();
+ for(const c of Object.keys(S))db.collection(c).onSnapshot(s=>{const v=Object.fromEntries(s.docs.map(d=>[d.id,d.data()]));if(c=='days')RAW=v;else S[c]=v;if(!s.metadata.fromCache)ok[c]=true;if(c=='mgrs')watch();if(c=='setup'&&SD&&view!='setup')SD=null;got();later()},dead);
+ db.collection('mgr').onSnapshot(s=>{REQ=Object.fromEntries(s.docs.map(d=>[d.id,d.data()]));refresh()},dead);
+})();
+}
+</script></body></html>
