@@ -40,7 +40,9 @@ const tell=changed=>{for(const s of [...subs])if(!changed||changed.some(p=>s.col
 function take(rows){const ch=[];for(const r of rows){const t=Date.parse(r.updated_at),o=docs.get(r.path);if(o&&(o.t>t||o.raw==r.updated_at))continue;docs.set(r.path,{data:r.data,t,raw:r.updated_at});ch.push(r.path);if(!since||t>since)since=t}return ch}
 async function pull(){const from=since?new Date(since-10000).toISOString():null,rows=[];for(let i=0;;i+=1000){let q=sb.from('docs').select('path,data,updated_at').order('updated_at').order('path').range(i,i+999);if(from)q=q.gte('updated_at',from);const{data,error}=await q;if(error)throw error;rows.push(...data);if(data.length<1000)break}
  const ch=take(rows),first=!loaded;loaded=true;if(first)tell();else if(ch.length)tell(ch)}
-const sync=()=>running??=pull().catch(()=>{}).finally(()=>running=null);
+const sync=()=>running??=pull().then(posPull).catch(()=>{}).finally(()=>running=null);
+/* sales from the POS, if pos.sql has been run; at most once a minute */
+let posAt=0;async function posPull(){if(Date.now()-posAt<55000)return;posAt=Date.now();const{data,error}=await sb.rpc('pos_totals',{p_from:new Date(Date.now()-40*864e5).toISOString().slice(0,10)});if(!error)window.BOOK.onPos?.(data||[])}
 const db={doc:path=>({async set(data){const{data:r,error}=await sb.from('docs').upsert({path,data}).select('path,data,updated_at');if(error)throw{code:error.code=='42501'?'invalid_argument':'unavailable',message:error.message};take(r);tell([path])},onSnapshot(f){return sub({path,fire:()=>f(shot(path))})}}),
  collection:path=>({onSnapshot(f){return sub({path,col:true,fire:()=>f({docs:[...docs.keys()].filter(k=>parent(k)==path).sort().map(shot),metadata:md()})})}})};
 function sub(s){subs.add(s);if(loaded)setTimeout(()=>subs.has(s)&&s.fire());return()=>subs.delete(s)}
@@ -87,9 +89,9 @@ header :focus-visible{outline-color:#2a1220}
 .figs span{display:block;font-size:14px}.figs b{font-size:clamp(20px,5.2vw,44px);line-height:1.1;font-weight:800;font-variant-numeric:tabular-nums}
 nav{display:flex;gap:2px;overflow-x:auto}nav button{flex:1 0 auto;border:0;border-radius:8px 8px 0 0;padding:8px 12px;color:#2a1220}
 nav button[aria-current=page]{background:var(--bg);color:var(--ink)}
-.sw{width:200px;color:#2a1220}.sw select{background:#fff;color:#2a1220;border-color:#2a1220;font-weight:600}#status{flex-basis:100%}#acct{border-color:#2a1220;color:#2a1220}#login{position:fixed;inset:0;z-index:5;background:#f6b81a;color:#2a1220;display:grid;place-items:center;padding:16px;overflow:auto}#login form{width:min(400px,100%);display:grid;gap:14px}#login label{color:#2a1220}#login input{background:#fff;color:#2a1220;border-color:#2a1220}#login button{background:#2a1220;color:#fff}#login :focus-visible{outline-color:#2a1220}
+.sw{width:200px;color:#2a1220}.sw select{background:#fff;color:#2a1220;border-color:#2a1220;font-weight:600}#status{flex-basis:100%}#poslink{color:#2a1220;font-weight:600;padding:10px 4px}#acct{border-color:#2a1220;color:#2a1220}#login{position:fixed;inset:0;z-index:5;background:#f6b81a;color:#2a1220;display:grid;place-items:center;padding:16px;overflow:auto}#login form{width:min(400px,100%);display:grid;gap:14px}#login label{color:#2a1220}#login input{background:#fff;color:#2a1220;border-color:#2a1220}#login button{background:#2a1220;color:#fff}#login :focus-visible{outline-color:#2a1220}
 </style>
-<header><div class="in"><div class="hd"><h1 id="title">Restaurant daily book</h1><label class="sw">Store<select id="store"></select></label><button id="acct" type="button" hidden>My login</button><span id="status" role="status">Loading your records…</span></div>
+<header><div class="in"><div class="hd"><h1 id="title">Restaurant daily book</h1><label class="sw">Store<select id="store"></select></label><a id="poslink" href="pos.html">Open POS</a><button id="acct" type="button" hidden>My login</button><span id="status" role="status">Loading your records…</span></div>
 <div class="figs" id="figs"></div>
 <nav id="nav" aria-label="Sections"></nav></div></header>
 <style>
@@ -148,7 +150,12 @@ const keys=(pre,st='all',src=S.days)=>Object.keys(src).filter(k=>k.startsWith(pr
 
 /* calculations */
 const blank=()=>({sales:{},guests:0,exp:[],shifts:[],stock:[],x:{},note:''});
-const load=k=>drafts[k]||{...blank(),...clone(S.days[k]||{})};
+const load=k=>drafts[k]||withPos(k,{...blank(),...clone(S.days[k]||{})});
+// sales from the POS fill the form until the day is saved; after that they are only offered
+let POS={};const posSet=(d,p)=>{d.sales={...d.sales,cash:p.cash,card:p.card,qr:p.qr};d.guests=p.guests;return d};
+const withPos=(k,d)=>{const p=POS[k];if(!p||entered(S.days[k]))return d;d.posf=1;return posSet(d,p)};
+const posTip=k=>{const p=POS[k];if(!p||!cur)return'';const same=['cash','card','qr'].every(i=>(+cur.sales[i]||0)==p[i])&&(+cur.guests||0)==p.guests;return same?'<p class="soft" style="margin-bottom:10px">Cash, card, QR and guests come from the POS.</p>':`<div class="tip">The POS now says cash ${yen(p.cash)}, card ${yen(p.card)}, QR ${yen(p.qr)}, ${p.guests} guests. <button data-a="upos">Use these numbers</button></div>`};
+if(window.BOOK)window.BOOK.onPos=r=>{POS=Object.fromEntries(r.map(x=>[K(x.day,x.store),x]));if(role)refresh()};
 const sum=(a,f)=>a.reduce((t,x)=>t+(+f(x)||0),0);
 const sales=d=>sum(Object.values(d.sales||{}),v=>v);
 const buys=d=>sum((d.stock||[]).filter(r=>r.kind=='in'),r=>r.cost);
@@ -225,11 +232,11 @@ const hbar=(l,x,mx,tot,c='')=>`<div class="h"><span>${esc(l)}</span><i class="${
 const V={
 join(){const me=REQ.me;return cfg?.closed?'<div class="empty"><h2>Your access is closed</h2><p>Please ask the owner if this is a mistake.</p></div>':me?`<div class="empty"><h2>Thank you, ${esc(me.name)}</h2><p>The owner will now choose your store. This page opens by itself when that is done. You can close it and come back later.</p></div>`:`<div class="empty"><h2>Are you a store manager?</h2><p>Write your name. The owner will choose your store, and then you can send the numbers every day.</p><form id="jf"><label>Your name<input id="j-name" maxlength="60" autocomplete="name"></label><button class="main" style="margin-top:12px">Ask to join</button></form></div>`},
 today(){if(store=='all'){cur=null;const by={};for(const k of keys(date))for(const i in S.days[k].sales)by[i]=(by[i]||0)+S.days[k].sales[i];const tot=sum(Object.values(by),v=>v);
- return nameStores()+`<section>${dayBar('All stores')}${stores().map(s=>{const k=K(date,s.id),d=S.days[k],c=d?buys(d)+exps(d)+hourly(date,s.id):0;return`<div class="card"><div><b>${esc(s.name)}</b>${d?`<div class="soft">Costs ${yen(c)}, left over ${yen(sales(d)-c)}</div>`:'<div class="red">Nothing entered</div>'}${d&&!entered(d)?'<div class="red">Only expenses entered</div>':''}${d?.by?`<div class="soft">Sent by ${esc(d.by)}, ${hhmm(d.mv)}</div>`:''}${drafts[k]?'<div class="red">Has changes not saved</div>':''}</div><div><div class="big num">${d?yen(sales(d)):'–'}</div><button data-a="go-${s.id}">${entered(d)?'Open':'Enter numbers'}</button></div></div>${clash(k)}`}).join('')}</section>
+ return nameStores()+`<section>${dayBar('All stores')}${stores().map(s=>{const k=K(date,s.id),d=S.days[k],c=d?buys(d)+exps(d)+hourly(date,s.id):0;return`<div class="card"><div><b>${esc(s.name)}</b>${d?`<div class="soft">Costs ${yen(c)}, left over ${yen(sales(d)-c)}</div>`:'<div class="red">Nothing entered</div>'}${d&&!entered(d)?'<div class="red">Only expenses entered</div>':''}${POS[k]&&!entered(d)?`<div class="soft">POS so far: ${yen(POS[k].cash+POS[k].card+POS[k].qr)}</div>`:''}${d?.by?`<div class="soft">Sent by ${esc(d.by)}, ${hhmm(d.mv)}</div>`:''}${drafts[k]?'<div class="red">Has changes not saved</div>':''}</div><div><div class="big num">${d?yen(sales(d)):'–'}</div><button data-a="go-${s.id}">${entered(d)?'Open':'Enter numbers'}</button></div></div>${clash(k)}`}).join('')}</section>
  ${tot?`<section><h2>Sales by type</h2>${lines('sales',i=>by[i]).map(t=>hbar(t.name,by[t.id]||0,tot,tot)).join('')}</section>`:''}
  ${dl?`<section><button class="main" data-a="pdfday"${keys(date).length?'':' disabled'}>PDF of this day, all stores</button></section>`:''}`}
 if(role=='mgr'){if(date<mfrom())date=mfrom();if(date>today())date=today()}cur=load(K(date,store));const f=cur,un=role=='mgr'?unsent():[];return nameStores()+clash(K(date,store))+(un.length?`<div class="tip">Not sent yet: ${un.map(d=>`<button data-a="day-${d}">${d.slice(5)}</button>`).join(' ')}</div>`:'')+`<section>${dayBar('Sales')}
-<div class="g">${lines('sales',i=>f.sales[i]).map(t=>inp('sales.'+t.id,f.sales[t.id],t.name+' ¥')).join('')}${inp('guests',f.guests,'Number of guests')}</div></section>
+${posTip(K(date,store))}<div class="g">${lines('sales',i=>f.sales[i]).map(t=>inp('sales.'+t.id,f.sales[t.id],t.name+' ¥')).join('')}${inp('guests',f.guests,'Number of guests')}</div></section>
 ${lines('extra',i=>f.x[i]).length?`<section><h2 style="margin-bottom:12px">My own lines</h2><div class="g">${lines('extra',i=>f.x[i]).map(t=>t.kind=='text'?txt('x.'+t.id,f.x[t.id],t.name):inp('x.'+t.id,f.x[t.id],t.name+(t.kind=='yen'?' ¥':''))).join('')}</div></section>`:''}
 <section><div class="bar"><h2>Expenses</h2><button data-a="add-exp">Add expense</button></div><p class="soft">Rent, bills and supplies. ${role=='mgr'?'Ingredients from the list go in stock below. Write each one only once.':'Ingredients go in stock below, and wages are worked out for you.'}</p>
 ${f.exp.map((r,i)=>`<div class="row ex">${txt(`exp.${i}.what`,r.what,'What for (shop name)','text','wide')}${sel(`exp.${i}.cat`,r.cat,'Type',lines('cats',c=>c==r.cat).map(c=>[c.id,c.name]))}${inp(`exp.${i}.amt`,r.amt,'Amount ¥')}<button class="x" data-a="del-exp-${i}">Remove</button></div>`).join('')}</section>
@@ -295,9 +302,9 @@ function figs(){let a;if(view=='setup'||view=='join')a=null;else if(role=='mgr')
 function live(){if(view=='today'&&cur&&drafts[K(date,store)])drafts[K(date,store)]=cur;figs();const key=K(date,store),form=view=='today'&&cur;if(form){const g=dayPay(date,true),L=levels(true);cur.shifts.forEach((r,i)=>{const e=$('so-'+i),s=S.staff[r.id],w=work(r);if(!e)return;const wk=s?week(r.id,date):0,over=s?.max&&wk>s.max*60;e.className='out'+(over?' red':'');
   e.textContent=!s?'':!w.min||!g[r.id]?'Enter start and finish':hm(w.min)+' worked'+(role=='mgr'?'':s.type=='monthly'?', monthly salary':', day total '+yen(g[r.id].wage+g[r.id].trans)+(g[r.id].trans?' with transport':''))+(over?`. ${hm(wk)} in 7 days, over the ${s.max}h limit`:'')});
   cur.stock.forEach((r,i)=>{const e=$('to-'+i),s=S.items[r.id];if(e)e.textContent=role=='mgr'?s?.unit||'':s?'Stock now: '+q(L[r.id].qty)+' '+(s.unit||''):''})}
- const set=view=='setup',ch=set&&SD&&JSON.stringify(SD)!=JSON.stringify(C());$('savebar').hidden=!form&&!set;$('undo').hidden=set?!ch:!drafts[key];$('save').textContent=set?'Save setup':role=='mgr'?'Send to owner':'Save day';$('save').disabled=!ready()||saving||(set?!ch:!drafts[key]);
+ const set=view=='setup',ch=set&&SD&&JSON.stringify(SD)!=JSON.stringify(C());$('savebar').hidden=!form&&!set;$('undo').hidden=set?!ch:!drafts[key];$('save').textContent=set?'Save setup':role=='mgr'?'Send to owner':'Save day';$('save').disabled=!ready()||saving||(set?!ch:!(drafts[key]||cur?.posf));
  $('daypdf').hidden=role!='owner'||!form||!dl||!S.days[key]||!!drafts[key];
- const others=Object.keys(drafts).filter(d=>d!=key).map(k=>sname(ks(k))+' '+kd(k));$('dirty').textContent=set?(ch?'Not saved yet':''):(drafts[key]?'Not saved yet':S.days[key]?(role=='mgr'?'Sent '+hhmm(S.days[key].sent):entered(S.days[key])?'Saved':'Only expenses entered'):role=='mgr'?'Not sent yet':'Nothing entered')+(others.length?'. Also not saved: '+others.join(', '):'')}
+ const others=Object.keys(drafts).filter(d=>d!=key).map(k=>sname(ks(k))+' '+kd(k));$('dirty').textContent=set?(ch?'Not saved yet':''):(drafts[key]?'Not saved yet':cur?.posf?'From the POS, not saved yet':S.days[key]?(role=='mgr'?'Sent '+hhmm(S.days[key].sent):entered(S.days[key])?'Saved':'Only expenses entered'):role=='mgr'?'Not sent yet':'Nothing entered')+(others.length?'. Also not saved: '+others.join(', '):'')}
 function render(){stale=false;const m=role!='owner';$('nav').hidden=m;if(!role){$('main').innerHTML='<p class="empty">Opening your page…</p>';$('figs').hidden=$('savebar').hidden=$('store').parentNode.hidden=true;return}
  if(m){view=cfg?.store?'today':'join';if(cfg?.store)store=cfg.store;$('title').textContent=cfg?.store?sname(store):'Restaurant daily book'}
  if(store!='all'&&!C().stores.some(s=>s.id==store&&!s.off))store='all';
@@ -330,7 +337,7 @@ $('save').onclick=async()=>{
  if(c.shifts.some(r=>r.id&&!work(r).min)||c.shifts.some(r=>!r.id&&(r.in||r.out))){say('Check staff hours: a name, start or finish is missing.');return}
  if(c.stock.some(r=>!r.id&&(r.qty||r.cost))){say('Check stock: choose an item for each line.');return}
  c.shifts=c.shifts.filter(r=>r.id);c.stock=c.stock.filter(r=>r.id&&(r.qty||r.cost||r.kind=='count'));c.exp=c.exp.filter(r=>r.what||r.amt);
- delete c.expOnly;if(role=='mgr')c.sent=new Date().toISOString();const before=JSON.stringify(drafts[d]);saving=true;live();const good=await put('days/'+d,c);saving=false;if(good){setDay(d,c);if(role=='mgr')say('Sent to the owner');if(JSON.stringify(drafts[d])==before)delete drafts[d]}refresh()};
+ delete c.expOnly;delete c.posf;if(role=='mgr')c.sent=new Date().toISOString();const before=JSON.stringify(drafts[d]);saving=true;live();const good=await put('days/'+d,c);saving=false;if(good){setDay(d,c);if(role=='mgr')say('Sent to the owner');if(JSON.stringify(drafts[d])==before)delete drafts[d]}refresh()};
 
 /* staff and item dialogs */
 function open(kind,id,vals){D={kind,id:id||''};const st=kind=='staff',col=st?'staff':'items',old=S[col][id],s=vals||old||{store:store=='all'?(st?'':stores()[0].id):store},f=(k,l,n)=>`<label>${l}<input id="d-${k}" name="${k}" ${n?'data-n inputmode="decimal"':''} value="${esc(s[k]||'')}"></label>`,
@@ -399,7 +406,7 @@ const FILES=['pdfday','pdfmonth','pdfexp','csv','backup'];
 async function act(a){if(FILES.includes(a)&&!mready()){say('The managers’ numbers are still loading. Try again in a moment.');return}
 const[k,x,i]=[a.split('-')[0],a.split('-').slice(1).join('-'),+a.split('-')[2]],col=x.split('-')[0];
  const mv=n=>{const[y,m]=month.split('-').map(Number);month=iso(new Date(y,m-1+n,1)).slice(0,7)},key=K(date,store);
- if(k=='day')date=x;
+ if(k=='day')date=x;else if(k=='upos'){posSet(cur,POS[key]);drafts[key]=cur}
  else if(k=='mallow'){const st=$('ms-'+x).value;if(!st){say('Choose a store first.');return}const m=clone(S.mgrs[x]||{name:String(REQ[x]?.name||'No name').slice(0,60),spans:[]});m.spans=(m.spans||[]).filter(p=>Object.keys(MD[x]||{}).some(d=>p.from<=d&&d<=p.to));const last=m.spans.map(p=>p.to).sort().pop(),w=today();m.spans.push({store:st,from:last&&last>=w?add(last,1):w});await setMgr(x,m)}
  else if(k=='mno')await setMgr(x,{name:String(REQ[x]?.name||'No name').slice(0,60),spans:[]});
  else if(k=='mstop'){const m=clone(S.mgrs[x]);act1(m).to=today();await setMgr(x,m)}
